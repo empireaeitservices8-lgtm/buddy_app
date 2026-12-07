@@ -2,10 +2,13 @@
 
 import 'package:flutter/material.dart';
 import '../../core/constants/app_colors.dart';
+import '../../core/network/api_exceptions.dart';
+import '../../core/services/razorpay_service.dart';
+import '../../data/models/razorpay_payment_model.dart';
+import '../../data/repositories/razorpay_repository.dart';
 import '../../viewmodels/home_view_model.dart';
 import '../widgets/neo_background.dart';
 import '../widgets/toast_utils.dart';
-import 'widgets/dummy_payment_gateway_sheet.dart';
 
 class CoinBundle {
   final int coins;
@@ -49,11 +52,45 @@ class CoinsStoreScreen extends StatefulWidget {
 }
 
 class _CoinsStoreScreenState extends State<CoinsStoreScreen> {
+  late final RazorpayService _razorpayService;
+  final RazorpayRepository _razorpayRepository = RazorpayRepository();
+  bool _isProcessingPayment = false;
+  bool _showLoader = false;
+  String _loaderMessage = 'Creating payment order...';
+  List<RazorpayPaymentRecord> _paymentHistory = const [];
+  bool _isLoadingPaymentHistory = false;
+
   @override
   void initState() {
     super.initState();
+    _razorpayService = RazorpayService();
     widget.viewModel.fetchCoinsBalance(silent: true);
     widget.viewModel.fetchCoinHistory(silent: true);
+    _fetchPaymentHistory();
+  }
+
+  Future<void> _fetchPaymentHistory() async {
+    if (_isLoadingPaymentHistory) return;
+    setState(() => _isLoadingPaymentHistory = true);
+    try {
+      final res = await _razorpayRepository.getPaymentHistory(
+        page: 1,
+        pageSize: 20,
+      );
+      if (mounted) {
+        setState(() => _paymentHistory = res.payments);
+      }
+    } catch (_) {
+      // Keep previous list on silent refresh failure
+    } finally {
+      if (mounted) setState(() => _isLoadingPaymentHistory = false);
+    }
+  }
+
+  @override
+  void dispose() {
+    _razorpayService.dispose();
+    super.dispose();
   }
 
   final List<CoinBundle> _bundles = const [
@@ -84,311 +121,626 @@ class _CoinsStoreScreenState extends State<CoinsStoreScreen> {
     ),
   ];
 
-  void _onSelectBundle(CoinBundle bundle) {
-    showModalBottomSheet(
-      context: context,
-      backgroundColor: Colors.transparent,
-      isScrollControlled: true,
-      builder: (modalContext) => DummyPaymentGatewaySheet(
-        bundle: bundle,
-        onPaymentSuccess: (coins) async {
-          final success = await widget.viewModel.addCoins(coins);
-          if (mounted && success) {
-            showNeoToast(
-              context,
-              'Added +${bundle.formattedCoins} Coins to your wallet! 🪙',
-            );
-          }
-          return success;
+  Future<void> _onSelectBundle(CoinBundle bundle) async {
+    if (_isProcessingPayment) return;
+    setState(() {
+      _isProcessingPayment = true;
+      _showLoader = true;
+      _loaderMessage = 'Creating payment order...';
+    });
+
+    final profile = widget.viewModel.userProfile;
+    final phone = profile?.phoneNumber.trim() ?? '';
+    final contact = phone.isNotEmpty
+        ? '${profile?.countryCode ?? ''}$phone'
+        : null;
+    final referenceId =
+        'COINS_${bundle.coins}_${DateTime.now().millisecondsSinceEpoch}';
+
+    try {
+      final order = await _razorpayRepository.createOrder(
+        amountInRupees: bundle.priceRupees,
+        coins: bundle.coins,
+        currency: 'INR',
+        referenceId: referenceId,
+        description: '${bundle.formattedCoins} Coins Recharge',
+      );
+
+      if (!mounted) return;
+      setState(() => _showLoader = false);
+
+      _razorpayService.openCheckoutFromOrder(
+        order: order,
+        fallbackContact: contact,
+        fallbackEmail: profile?.email,
+        fallbackName: profile?.firstName,
+        notes: {
+          'price_inr': bundle.priceRupees.toString(),
+          if (profile?.id != null) 'user_id': profile!.id!,
         },
-      ),
-    );
+        onSuccess: (response) async {
+          if (mounted) {
+            setState(() {
+              _showLoader = true;
+              _loaderMessage = 'Verifying payment...';
+            });
+          }
+          try {
+            final verifyResult = await _razorpayRepository.verifyPayment(
+              razorpayOrderId:
+                  (response.orderId != null && response.orderId!.isNotEmpty)
+                      ? response.orderId!
+                      : order.razorpayOrderId,
+              razorpayPaymentId: response.paymentId ?? '',
+              razorpaySignature: response.signature ?? '',
+            );
+
+            if (!mounted) return;
+
+            if (verifyResult.status) {
+              await widget.viewModel.fetchCoinsBalance(
+                silent: true,
+                force: true,
+              );
+              widget.viewModel.fetchCoinHistory(silent: true);
+              _fetchPaymentHistory();
+              if (!mounted) return;
+              showNeoToast(
+                context,
+                'Added +${bundle.formattedCoins} Coins to your wallet! 🪙',
+              );
+            } else {
+              _fetchPaymentHistory();
+              showNeoToast(
+                context,
+                verifyResult.message.isNotEmpty
+                    ? verifyResult.message
+                    : 'Payment verification failed.',
+                isError: true,
+              );
+            }
+          } finally {
+            if (mounted) {
+              setState(() {
+                _showLoader = false;
+                _isProcessingPayment = false;
+              });
+            }
+          }
+        },
+        onError: (response) async {
+          final isCancelled = RazorpayService.isCancelledFailure(response);
+          final reason =
+              (response.message != null && response.message!.isNotEmpty)
+                  ? response.message!
+                  : (isCancelled
+                      ? 'Payment modal dismissed by user.'
+                      : 'Payment failed');
+
+          await _razorpayRepository.reportPaymentFailure(
+            razorpayOrderId: order.razorpayOrderId,
+            status: isCancelled ? 'CANCELLED' : 'FAILED',
+            reason: reason,
+          );
+          _fetchPaymentHistory();
+
+          if (!mounted) return;
+          setState(() {
+            _showLoader = false;
+            _isProcessingPayment = false;
+          });
+          showNeoToast(context, reason, isError: true);
+        },
+        onExternalWallet: (response) {
+          if (!mounted) return;
+          setState(() {
+            _showLoader = false;
+            _isProcessingPayment = false;
+          });
+          showNeoToast(
+            context,
+            'External wallet selected: ${response.walletName ?? ''}',
+          );
+        },
+      );
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _showLoader = false;
+        _isProcessingPayment = false;
+      });
+      showNeoToast(context, e.message, isError: true);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _showLoader = false;
+        _isProcessingPayment = false;
+      });
+      showNeoToast(context, 'Unable to start payment: $e', isError: true);
+    }
   }
 
   void _showHistoryBottomSheet() {
     widget.viewModel.fetchCoinHistory(silent: true);
+    _fetchPaymentHistory();
+    int selectedTab = 0; // 0 = Coin History, 1 = Razorpay Payments
+
     showModalBottomSheet(
       context: context,
       backgroundColor: Colors.transparent,
       isScrollControlled: true,
-      builder: (context) => ListenableBuilder(
-        listenable: widget.viewModel,
-        builder: (context, _) {
-          final txs = widget.viewModel.coinTransactions;
-          final coinHistory = widget.viewModel.coinHistory;
-          final isLoading = widget.viewModel.isLoadingCoinHistory;
+      builder: (context) => StatefulBuilder(
+        builder: (context, setModalState) => ListenableBuilder(
+          listenable: widget.viewModel,
+          builder: (context, _) {
+            final txs = widget.viewModel.coinTransactions;
+            final coinHistory = widget.viewModel.coinHistory;
+            final isLoading = widget.viewModel.isLoadingCoinHistory;
 
-          return Container(
-            constraints: BoxConstraints(
-              maxHeight: MediaQuery.of(context).size.height * 0.75,
-            ),
-            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 20),
-            decoration: BoxDecoration(
-              color: AppColors.cardWhite,
-              borderRadius: const BorderRadius.vertical(
-                top: Radius.circular(28),
+            return Container(
+              constraints: BoxConstraints(
+                maxHeight: MediaQuery.of(context).size.height * 0.78,
               ),
-              border: Border.all(color: AppColors.strokeBlack, width: 3.0),
-              boxShadow: const [
-                BoxShadow(
-                  color: AppColors.strokeBlack,
-                  offset: Offset(0, -4),
-                  blurRadius: 0,
+              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 20),
+              decoration: BoxDecoration(
+                color: AppColors.cardWhite,
+                borderRadius: const BorderRadius.vertical(
+                  top: Radius.circular(28),
                 ),
-              ],
-            ),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Center(
-                  child: Container(
-                    width: 48,
-                    height: 5,
-                    decoration: BoxDecoration(
-                      color: AppColors.strokeBlack,
-                      borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: AppColors.strokeBlack, width: 3.0),
+                boxShadow: const [
+                  BoxShadow(
+                    color: AppColors.strokeBlack,
+                    offset: Offset(0, -4),
+                    blurRadius: 0,
+                  ),
+                ],
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Center(
+                    child: Container(
+                      width: 48,
+                      height: 5,
+                      decoration: BoxDecoration(
+                        color: AppColors.strokeBlack,
+                        borderRadius: BorderRadius.circular(10),
+                      ),
                     ),
                   ),
-                ),
-                const SizedBox(height: 18),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    const Text(
-                      'Coin History 📜',
-                      style: TextStyle(
-                        fontSize: 20,
-                        fontWeight: FontWeight.w900,
-                        color: AppColors.textBlack,
-                      ),
-                    ),
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 5,
-                      ),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFFFFF7CE),
-                        borderRadius: BorderRadius.circular(14),
-                        border: Border.all(
-                          color: AppColors.strokeBlack,
-                          width: 2.0,
-                        ),
-                        boxShadow: const [
-                          BoxShadow(
-                            color: AppColors.strokeBlack,
-                            offset: Offset(2, 2),
-                            blurRadius: 0,
-                          ),
-                        ],
-                      ),
-                      child: Text(
-                        'Balance: ${widget.viewModel.walletCoins} 🪙',
+                  const SizedBox(height: 18),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Text(
+                        selectedTab == 0
+                            ? 'Coin History 📜'
+                            : 'Payment History 💳',
                         style: const TextStyle(
-                          fontSize: 12,
+                          fontSize: 20,
                           fontWeight: FontWeight.w900,
                           color: AppColors.textBlack,
                         ),
                       ),
-                    ),
-                  ],
-                ),
-                if (coinHistory != null) ...[
-                  const SizedBox(height: 12),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                            vertical: 8,
-                            horizontal: 10,
-                          ),
-                          decoration: BoxDecoration(
-                            color: const Color(0xFFE8F5E9),
-                            borderRadius: BorderRadius.circular(12),
-                            border: Border.all(
-                              color: AppColors.strokeBlack,
-                              width: 1.8,
-                            ),
-                          ),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              const Text(
-                                'TOTAL RECHARGED',
-                                style: TextStyle(
-                                  fontSize: 9,
-                                  fontWeight: FontWeight.w900,
-                                  color: Color(0xFF1B5E20),
-                                ),
-                              ),
-                              const SizedBox(height: 2),
-                              Text(
-                                '+${coinHistory.totalCoinsPurchased} Coins',
-                                style: const TextStyle(
-                                  fontSize: 13,
-                                  fontWeight: FontWeight.w900,
-                                  color: AppColors.textBlack,
-                                ),
-                              ),
-                            ],
-                          ),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 5,
                         ),
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                            vertical: 8,
-                            horizontal: 10,
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFFFF7CE),
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(
+                            color: AppColors.strokeBlack,
+                            width: 2.0,
                           ),
-                          decoration: BoxDecoration(
-                            color: const Color(0xFFFFEBEE),
-                            borderRadius: BorderRadius.circular(12),
-                            border: Border.all(
+                          boxShadow: const [
+                            BoxShadow(
                               color: AppColors.strokeBlack,
-                              width: 1.8,
+                              offset: Offset(2, 2),
+                              blurRadius: 0,
                             ),
-                          ),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              const Text(
-                                'TOTAL SPENT',
-                                style: TextStyle(
-                                  fontSize: 9,
-                                  fontWeight: FontWeight.w900,
-                                  color: Color(0xFFB71C1C),
-                                ),
-                              ),
-                              const SizedBox(height: 2),
-                              Text(
-                                '-${coinHistory.totalCoinsSpent} Coins',
-                                style: const TextStyle(
-                                  fontSize: 13,
-                                  fontWeight: FontWeight.w900,
-                                  color: AppColors.textBlack,
-                                ),
-                              ),
-                            ],
+                          ],
+                        ),
+                        child: Text(
+                          'Balance: ${widget.viewModel.walletCoins} 🪙',
+                          style: const TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w900,
+                            color: AppColors.textBlack,
                           ),
                         ),
                       ),
                     ],
                   ),
-                ],
-                const SizedBox(height: 16),
-                if (isLoading && txs.isEmpty)
-                  const Center(
-                    child: Padding(
-                      padding: EdgeInsets.symmetric(vertical: 36),
-                      child: CircularProgressIndicator(
-                        color: AppColors.strokeBlack,
-                      ),
-                    ),
-                  )
-                else if (txs.isEmpty)
-                  Center(
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 32),
-                      child: Column(
-                        children: [
-                          const Text('🪙', style: TextStyle(fontSize: 36)),
-                          const SizedBox(height: 8),
-                          const Text(
-                            'No transactions found',
-                            style: TextStyle(
-                              fontSize: 15,
-                              fontWeight: FontWeight.w800,
-                              color: AppColors.textBlack,
-                            ),
-                          ),
-                          const SizedBox(height: 4),
-                          Text(
-                            'Your recharge and call coin history will appear here.',
-                            style: TextStyle(
-                              fontSize: 12,
-                              color: AppColors.textBlack.withOpacity(0.6),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  )
-                else
-                  Flexible(
-                    child: ListView.separated(
-                      shrinkWrap: true,
-                      physics: const BouncingScrollPhysics(),
-                      itemCount: txs.length,
-                      separatorBuilder: (_, _) => const SizedBox(height: 8),
-                      itemBuilder: (context, index) {
-                        final item = txs[index];
-                        final title = item.description.isNotEmpty
-                            ? item.description
-                            : (item.isCredit ? 'Recharge Pack' : 'Call Spent');
-                        return Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 16,
-                            vertical: 12,
-                          ),
-                          decoration: BoxDecoration(
-                            color: AppColors.background,
-                            borderRadius: BorderRadius.circular(16),
-                            border: Border.all(
-                              color: AppColors.strokeBlack,
-                              width: 1.8,
-                            ),
-                          ),
-                          child: Row(
-                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                            children: [
-                              Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    title,
-                                    style: const TextStyle(
-                                      fontSize: 14,
-                                      fontWeight: FontWeight.w800,
-                                      color: AppColors.textBlack,
-                                    ),
-                                  ),
-                                  const SizedBox(height: 2),
-                                  Text(
-                                    '${item.status} • ${item.formattedDate}',
-                                    style: TextStyle(
-                                      fontSize: 11,
-                                      fontWeight: FontWeight.w600,
-                                      color: AppColors.textBlack.withOpacity(
-                                        0.6,
-                                      ),
-                                    ),
-                                  ),
-                                ],
+                  const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: GestureDetector(
+                          onTap: () => setModalState(() => selectedTab = 0),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(vertical: 8),
+                            alignment: Alignment.center,
+                            decoration: BoxDecoration(
+                              color: selectedTab == 0
+                                  ? const Color(0xFFFFCD38)
+                                  : AppColors.background,
+                              borderRadius: BorderRadius.circular(12),
+                              border: Border.all(
+                                color: AppColors.strokeBlack,
+                                width: 1.8,
                               ),
-                              Text(
-                                item.formattedCoins,
+                            ),
+                            child: const Text(
+                              'Coins',
+                              style: TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.w900,
+                                color: AppColors.textBlack,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: GestureDetector(
+                          onTap: () async {
+                            setModalState(() => selectedTab = 1);
+                            await _fetchPaymentHistory();
+                            setModalState(() {});
+                          },
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(vertical: 8),
+                            alignment: Alignment.center,
+                            decoration: BoxDecoration(
+                              color: selectedTab == 1
+                                  ? const Color(0xFFFFCD38)
+                                  : AppColors.background,
+                              borderRadius: BorderRadius.circular(12),
+                              border: Border.all(
+                                color: AppColors.strokeBlack,
+                                width: 1.8,
+                              ),
+                            ),
+                            child: const Text(
+                              'Payments',
+                              style: TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.w900,
+                                color: AppColors.textBlack,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  if (selectedTab == 0 && coinHistory != null) ...[
+                    const SizedBox(height: 12),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              vertical: 8,
+                              horizontal: 10,
+                            ),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFFE8F5E9),
+                              borderRadius: BorderRadius.circular(12),
+                              border: Border.all(
+                                color: AppColors.strokeBlack,
+                                width: 1.8,
+                              ),
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                const Text(
+                                  'TOTAL RECHARGED',
+                                  style: TextStyle(
+                                    fontSize: 9,
+                                    fontWeight: FontWeight.w900,
+                                    color: Color(0xFF1B5E20),
+                                  ),
+                                ),
+                                const SizedBox(height: 2),
+                                Text(
+                                  '+${coinHistory.totalCoinsPurchased} Coins',
+                                  style: const TextStyle(
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w900,
+                                    color: AppColors.textBlack,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              vertical: 8,
+                              horizontal: 10,
+                            ),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFFFFEBEE),
+                              borderRadius: BorderRadius.circular(12),
+                              border: Border.all(
+                                color: AppColors.strokeBlack,
+                                width: 1.8,
+                              ),
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                const Text(
+                                  'TOTAL SPENT',
+                                  style: TextStyle(
+                                    fontSize: 9,
+                                    fontWeight: FontWeight.w900,
+                                    color: Color(0xFFB71C1C),
+                                  ),
+                                ),
+                                const SizedBox(height: 2),
+                                Text(
+                                  '-${coinHistory.totalCoinsSpent} Coins',
+                                  style: const TextStyle(
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w900,
+                                    color: AppColors.textBlack,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                  const SizedBox(height: 16),
+                  if (selectedTab == 1) ...[
+                    if (_isLoadingPaymentHistory && _paymentHistory.isEmpty)
+                      const Center(
+                        child: Padding(
+                          padding: EdgeInsets.symmetric(vertical: 36),
+                          child: CircularProgressIndicator(
+                            color: AppColors.strokeBlack,
+                          ),
+                        ),
+                      )
+                    else if (_paymentHistory.isEmpty)
+                      Center(
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 32),
+                          child: Column(
+                            children: [
+                              const Text('💳', style: TextStyle(fontSize: 36)),
+                              const SizedBox(height: 8),
+                              const Text(
+                                'No payment records found',
                                 style: TextStyle(
-                                  fontSize: 14,
-                                  fontWeight: FontWeight.w900,
-                                  color: item.isCredit
-                                      ? const Color(0xFF1B8A3E)
-                                      : const Color(0xFFD63031),
+                                  fontSize: 15,
+                                  fontWeight: FontWeight.w800,
+                                  color: AppColors.textBlack,
+                                ),
+                              ),
+                              const SizedBox(height: 4),
+                              Text(
+                                'Your Razorpay recharge attempts will appear here.',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  color: AppColors.textBlack.withOpacity(0.6),
                                 ),
                               ),
                             ],
                           ),
-                        );
-                      },
+                        ),
+                      )
+                    else
+                      Flexible(
+                        child: ListView.separated(
+                          shrinkWrap: true,
+                          physics: const BouncingScrollPhysics(),
+                          itemCount: _paymentHistory.length,
+                          separatorBuilder: (_, _) => const SizedBox(height: 8),
+                          itemBuilder: (context, index) {
+                            final p = _paymentHistory[index];
+                            final statusColor = p.isSuccess
+                                ? const Color(0xFF1B8A3E)
+                                : p.isPending
+                                    ? const Color(0xFFB45309)
+                                    : const Color(0xFFD63031);
+                            return Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 16,
+                                vertical: 12,
+                              ),
+                              decoration: BoxDecoration(
+                                color: AppColors.background,
+                                borderRadius: BorderRadius.circular(16),
+                                border: Border.all(
+                                  color: AppColors.strokeBlack,
+                                  width: 1.8,
+                                ),
+                              ),
+                              child: Row(
+                                mainAxisAlignment:
+                                    MainAxisAlignment.spaceBetween,
+                                children: [
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          p.description.isNotEmpty
+                                              ? p.description
+                                              : '${p.coins} Coins Recharge',
+                                          style: const TextStyle(
+                                            fontSize: 14,
+                                            fontWeight: FontWeight.w800,
+                                            color: AppColors.textBlack,
+                                          ),
+                                        ),
+                                        const SizedBox(height: 2),
+                                        Text(
+                                          '${p.status} • +${p.coins} Coins',
+                                          style: TextStyle(
+                                            fontSize: 11,
+                                            fontWeight: FontWeight.w700,
+                                            color: statusColor,
+                                          ),
+                                        ),
+                                        if (p.failureReason.isNotEmpty) ...[
+                                          const SizedBox(height: 2),
+                                          Text(
+                                            p.failureReason,
+                                            maxLines: 2,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: TextStyle(
+                                              fontSize: 11,
+                                              color: AppColors.textBlack
+                                                  .withOpacity(0.6),
+                                            ),
+                                          ),
+                                        ],
+                                      ],
+                                    ),
+                                  ),
+                                  const SizedBox(width: 10),
+                                  Text(
+                                    '₹${p.amountInr}',
+                                    style: const TextStyle(
+                                      fontSize: 14,
+                                      fontWeight: FontWeight.w900,
+                                      color: AppColors.textBlack,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            );
+                          },
+                        ),
+                      ),
+                  ] else if (isLoading && txs.isEmpty)
+                    const Center(
+                      child: Padding(
+                        padding: EdgeInsets.symmetric(vertical: 36),
+                        child: CircularProgressIndicator(
+                          color: AppColors.strokeBlack,
+                        ),
+                      ),
+                    )
+                  else if (txs.isEmpty)
+                    Center(
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 32),
+                        child: Column(
+                          children: [
+                            const Text('🪙', style: TextStyle(fontSize: 36)),
+                            const SizedBox(height: 8),
+                            const Text(
+                              'No transactions found',
+                              style: TextStyle(
+                                fontSize: 15,
+                                fontWeight: FontWeight.w800,
+                                color: AppColors.textBlack,
+                              ),
+                            ),
+                            const SizedBox(height: 4),
+                            Text(
+                              'Your recharge and call coin history will appear here.',
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: AppColors.textBlack.withOpacity(0.6),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    )
+                  else
+                    Flexible(
+                      child: ListView.separated(
+                        shrinkWrap: true,
+                        physics: const BouncingScrollPhysics(),
+                        itemCount: txs.length,
+                        separatorBuilder: (_, _) => const SizedBox(height: 8),
+                        itemBuilder: (context, index) {
+                          final item = txs[index];
+                          final title = item.description.isNotEmpty
+                              ? item.description
+                              : (item.isCredit
+                                  ? 'Recharge Pack'
+                                  : 'Call Spent');
+                          return Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 16,
+                              vertical: 12,
+                            ),
+                            decoration: BoxDecoration(
+                              color: AppColors.background,
+                              borderRadius: BorderRadius.circular(16),
+                              border: Border.all(
+                                color: AppColors.strokeBlack,
+                                width: 1.8,
+                              ),
+                            ),
+                            child: Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              children: [
+                                Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      title,
+                                      style: const TextStyle(
+                                        fontSize: 14,
+                                        fontWeight: FontWeight.w800,
+                                        color: AppColors.textBlack,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      '${item.status} • ${item.formattedDate}',
+                                      style: TextStyle(
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.w600,
+                                        color: AppColors.textBlack.withOpacity(
+                                          0.6,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                                Text(
+                                  item.formattedCoins,
+                                  style: TextStyle(
+                                    fontSize: 14,
+                                    fontWeight: FontWeight.w900,
+                                    color: item.isCredit
+                                        ? const Color(0xFF1B8A3E)
+                                        : const Color(0xFFD63031),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          );
+                        },
+                      ),
                     ),
-                  ),
-                const SizedBox(height: 12),
-              ],
-            ),
-          );
-        },
+                  const SizedBox(height: 12),
+                ],
+              ),
+            );
+          },
+        ),
       ),
     );
   }
@@ -806,12 +1158,68 @@ class _CoinsStoreScreenState extends State<CoinsStoreScreen> {
       ),
     );
 
+    final bodyWithLoader = Stack(
+      children: [
+        content,
+        if (_showLoader)
+          Positioned.fill(
+            child: Container(
+              color: Colors.black.withOpacity(0.45),
+              alignment: Alignment.center,
+              child: Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 28,
+                  vertical: 22,
+                ),
+                decoration: BoxDecoration(
+                  color: AppColors.cardWhite,
+                  borderRadius: BorderRadius.circular(22),
+                  border: Border.all(
+                    color: AppColors.strokeBlack,
+                    width: 2.8,
+                  ),
+                  boxShadow: const [
+                    BoxShadow(
+                      color: AppColors.strokeBlack,
+                      offset: Offset(4, 4),
+                      blurRadius: 0,
+                    ),
+                  ],
+                ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const SizedBox(
+                      width: 34,
+                      height: 34,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 3.5,
+                        color: AppColors.strokeBlack,
+                      ),
+                    ),
+                    const SizedBox(height: 14),
+                    Text(
+                      _loaderMessage,
+                      style: const TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w900,
+                        color: AppColors.textBlack,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+      ],
+    );
+
     if (widget.isTab) {
-      return content;
+      return bodyWithLoader;
     }
     return Scaffold(
       backgroundColor: const Color(0xFFFBF8EE),
-      body: NeoBackground(child: content),
+      body: NeoBackground(child: bodyWithLoader),
     );
   }
 

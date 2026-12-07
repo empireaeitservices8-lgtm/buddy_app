@@ -2,11 +2,13 @@
 
 import 'package:flutter/material.dart';
 import '../../../core/constants/app_colors.dart';
+import '../../../core/network/api_exceptions.dart';
+import '../../../core/services/razorpay_service.dart';
 import '../../../core/theme/app_theme.dart';
+import '../../../data/repositories/razorpay_repository.dart';
 import '../../../viewmodels/home_view_model.dart';
 import '../../widgets/toast_utils.dart';
 import '../coins_store_screen.dart';
-import 'dummy_payment_gateway_sheet.dart';
 
 class ZeroCoinsBottomSheet extends StatefulWidget {
   final HomeViewModel viewModel;
@@ -56,6 +58,11 @@ class _ZeroCoinsBottomSheetState extends State<ZeroCoinsBottomSheet>
     with SingleTickerProviderStateMixin {
   late final AnimationController _pulseController;
   late final Animation<double> _pulseScale;
+  late final RazorpayService _razorpayService;
+  final RazorpayRepository _razorpayRepository = RazorpayRepository();
+  bool _isProcessingPayment = false;
+  bool _showLoader = false;
+  String _loaderMessage = 'Creating payment order...';
 
   final List<CoinBundle> _bundles = const [
     CoinBundle(
@@ -88,6 +95,7 @@ class _ZeroCoinsBottomSheetState extends State<ZeroCoinsBottomSheet>
   @override
   void initState() {
     super.initState();
+    _razorpayService = RazorpayService();
     _pulseController = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 1200),
@@ -100,30 +108,146 @@ class _ZeroCoinsBottomSheetState extends State<ZeroCoinsBottomSheet>
 
   @override
   void dispose() {
+    _razorpayService.dispose();
     _pulseController.dispose();
     super.dispose();
   }
 
-  void _onSelectBundle(CoinBundle bundle) {
-    showModalBottomSheet(
-      context: context,
-      backgroundColor: Colors.transparent,
-      isScrollControlled: true,
-      builder: (modalContext) => DummyPaymentGatewaySheet(
-        bundle: bundle,
-        onPaymentSuccess: (coins) async {
-          final success = await widget.viewModel.addCoins(coins);
-          if (mounted && success) {
-            showNeoToast(
-              context,
-              '🎉 Added +${bundle.formattedCoins} Coins to your wallet! 🪙',
-            );
-            Navigator.of(context).maybePop();
-          }
-          return success;
+  Future<void> _onSelectBundle(CoinBundle bundle) async {
+    if (_isProcessingPayment) return;
+    setState(() {
+      _isProcessingPayment = true;
+      _showLoader = true;
+      _loaderMessage = 'Creating payment order...';
+    });
+
+    final profile = widget.viewModel.userProfile;
+    final phone = profile?.phoneNumber.trim() ?? '';
+    final contact = phone.isNotEmpty
+        ? '${profile?.countryCode ?? ''}$phone'
+        : null;
+    final referenceId =
+        'COINS_${bundle.coins}_${DateTime.now().millisecondsSinceEpoch}';
+
+    try {
+      final order = await _razorpayRepository.createOrder(
+        amountInRupees: bundle.priceRupees,
+        coins: bundle.coins,
+        currency: 'INR',
+        referenceId: referenceId,
+        description: '${bundle.formattedCoins} Coins Recharge',
+      );
+
+      if (!mounted) return;
+      setState(() => _showLoader = false);
+
+      _razorpayService.openCheckoutFromOrder(
+        order: order,
+        fallbackContact: contact,
+        fallbackEmail: profile?.email,
+        fallbackName: profile?.firstName,
+        notes: {
+          'price_inr': bundle.priceRupees.toString(),
+          if (profile?.id != null) 'user_id': profile!.id!,
         },
-      ),
-    );
+        onSuccess: (response) async {
+          if (mounted) {
+            setState(() {
+              _showLoader = true;
+              _loaderMessage = 'Verifying payment...';
+            });
+          }
+          try {
+            final verifyResult = await _razorpayRepository.verifyPayment(
+              razorpayOrderId:
+                  (response.orderId != null && response.orderId!.isNotEmpty)
+                      ? response.orderId!
+                      : order.razorpayOrderId,
+              razorpayPaymentId: response.paymentId ?? '',
+              razorpaySignature: response.signature ?? '',
+            );
+
+            if (!mounted) return;
+
+            if (verifyResult.status) {
+              await widget.viewModel.fetchCoinsBalance(
+                silent: true,
+                force: true,
+              );
+              widget.viewModel.fetchCoinHistory(silent: true);
+              if (!mounted) return;
+              showNeoToast(
+                context,
+                '🎉 Added +${bundle.formattedCoins} Coins to your wallet! 🪙',
+              );
+              Navigator.of(context).maybePop();
+            } else {
+              showNeoToast(
+                context,
+                verifyResult.message.isNotEmpty
+                    ? verifyResult.message
+                    : 'Payment verification failed.',
+                isError: true,
+              );
+            }
+          } finally {
+            if (mounted) {
+              setState(() {
+                _showLoader = false;
+                _isProcessingPayment = false;
+              });
+            }
+          }
+        },
+        onError: (response) async {
+          final isCancelled = RazorpayService.isCancelledFailure(response);
+          final reason =
+              (response.message != null && response.message!.isNotEmpty)
+                  ? response.message!
+                  : (isCancelled
+                      ? 'Payment modal dismissed by user.'
+                      : 'Payment failed');
+
+          await _razorpayRepository.reportPaymentFailure(
+            razorpayOrderId: order.razorpayOrderId,
+            status: isCancelled ? 'CANCELLED' : 'FAILED',
+            reason: reason,
+          );
+
+          if (!mounted) return;
+          setState(() {
+            _showLoader = false;
+            _isProcessingPayment = false;
+          });
+          showNeoToast(context, reason, isError: true);
+        },
+        onExternalWallet: (response) {
+          if (!mounted) return;
+          setState(() {
+            _showLoader = false;
+            _isProcessingPayment = false;
+          });
+          showNeoToast(
+            context,
+            'External wallet selected: ${response.walletName ?? ''}',
+          );
+        },
+      );
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _showLoader = false;
+        _isProcessingPayment = false;
+      });
+      showNeoToast(context, e.message, isError: true);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _showLoader = false;
+        _isProcessingPayment = false;
+      });
+      showNeoToast(context, 'Unable to start payment: $e', isError: true);
+    }
   }
 
   @override
@@ -153,9 +277,11 @@ class _ZeroCoinsBottomSheetState extends State<ZeroCoinsBottomSheet>
               ),
             ],
           ),
-          child: SafeArea(
-            top: false,
-            child: SingleChildScrollView(
+          child: Stack(
+            children: [
+              SafeArea(
+                top: false,
+                child: SingleChildScrollView(
               physics: const BouncingScrollPhysics(),
               padding: const EdgeInsets.fromLTRB(20, 12, 20, 24),
               child: Column(
@@ -380,6 +506,63 @@ class _ZeroCoinsBottomSheetState extends State<ZeroCoinsBottomSheet>
                 ],
               ),
             ),
+          ),
+              if (_showLoader)
+                Positioned.fill(
+                  child: ClipRRect(
+                    borderRadius: const BorderRadius.vertical(
+                      top: Radius.circular(29),
+                    ),
+                    child: Container(
+                      color: Colors.black.withOpacity(0.45),
+                      alignment: Alignment.center,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 28,
+                          vertical: 22,
+                        ),
+                        decoration: BoxDecoration(
+                          color: AppColors.cardWhite,
+                          borderRadius: BorderRadius.circular(22),
+                          border: Border.all(
+                            color: AppColors.strokeBlack,
+                            width: 2.8,
+                          ),
+                          boxShadow: const [
+                            BoxShadow(
+                              color: AppColors.strokeBlack,
+                              offset: Offset(4, 4),
+                              blurRadius: 0,
+                            ),
+                          ],
+                        ),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const SizedBox(
+                              width: 34,
+                              height: 34,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 3.5,
+                                color: AppColors.strokeBlack,
+                              ),
+                            ),
+                            const SizedBox(height: 14),
+                            Text(
+                              _loaderMessage,
+                              style: const TextStyle(
+                                fontSize: 14,
+                                fontWeight: FontWeight.w900,
+                                color: AppColors.textBlack,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+            ],
           ),
         );
       },

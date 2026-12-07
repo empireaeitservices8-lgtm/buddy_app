@@ -49,6 +49,12 @@ class ApiConstants {
   static const String coinHistory = 'coins/history/';
   static const String addCoins = 'coins/add/';
 
+  // Razorpay Payment Endpoints
+  static const String razorpayCreateOrder = 'payments/razorpay/create-order/';
+  static const String razorpayVerify = 'payments/razorpay/verify/';
+  static const String razorpayFail = 'payments/razorpay/fail/';
+  static const String razorpayHistory = 'payments/razorpay/history/';
+
   // Agent Endpoints
   static const String agentDashboard = 'agent/dashboard/';
   static const String agentProfile = 'agent/profile/';

@@ -1,10 +1,12 @@
 // ignore_for_file: deprecated_member_use
 
+import 'dart:developer' as developer;
 import 'dart:io';
 import '../widgets/toast_utils.dart';
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 import '../../core/constants/app_colors.dart';
+import '../../core/services/fcm_service.dart';
 import '../../core/theme/app_theme.dart';
 import '../../data/models/match_model.dart';
 import '../../data/repositories/auth_api_repository.dart';
@@ -38,6 +40,19 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen> {
       authRepository: AuthApiRepository(),
     );
     _viewModel.addListener(_handleStateChange);
+    _generateAndLogFirebaseToken();
+  }
+
+  Future<void> _generateAndLogFirebaseToken() async {
+    try {
+      final token = await FcmService.refreshToken() ?? await FcmService.getFcmToken();
+      debugPrint('================================================================');
+      debugPrint('🔥 [HomeDashboardScreen / Main Screen] Firebase Token: $token');
+      debugPrint('================================================================');
+      developer.log(token ?? 'NO_TOKEN', name: 'FIREBASE_MAIN_SCREEN_TOKEN');
+    } catch (e) {
+      debugPrint('⚠️ [HomeDashboardScreen] Error generating Firebase token: $e');
+    }
   }
 
   @override

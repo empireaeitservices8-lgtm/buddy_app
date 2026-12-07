@@ -5,16 +5,19 @@ class AgoraConstants {
   AgoraConstants._();
 
   /// Agora App ID
-  static const String appId = '747f7b36828c4bd0a7fb9a9128f3a32f';
+  static const String appId = 'f6b74b5e73804207aa8cb5e338d6001c';
 
   /// Agora Primary Certificate
-  static const String appCertificate = 'ea6d70dc55f541ec81daa5a158c311dd';
+  static const String appCertificate = '548a5102aaaa4010bdbed0f34f2f4e00';
 
   /// Default channel prefix
   static const String channelPrefix = 'gabby_call_';
 
   /// Helper to generate a unique Agora channel name between caller and agent
-  static String generateChannelId({required String callerId, required String agentId}) {
+  static String generateChannelId({
+    required String callerId,
+    required String agentId,
+  }) {
     final sorted = [callerId.trim(), agentId.trim()]..sort();
     return '$channelPrefix${sorted[0]}_${sorted[1]}';
   }

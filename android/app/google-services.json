@@ -1,13 +1,13 @@
 {
   "project_info": {
-    "project_number": "109214702554",
-    "project_id": "gabby-talk-b9722",
-    "storage_bucket": "gabby-talk-b9722.firebasestorage.app"
+    "project_number": "995929241374",
+    "project_id": "gabytalk-f5c81",
+    "storage_bucket": "gabytalk-f5c81.firebasestorage.app"
   },
   "client": [
     {
       "client_info": {
-        "mobilesdk_app_id": "1:109214702554:android:f51c1a8efa8b1982a57ee3",
+        "mobilesdk_app_id": "1:995929241374:android:041504f0d89e6a5b9bbb0f",
         "android_client_info": {
           "package_name": "com.gabby.talk"
         }
@@ -15,7 +15,7 @@
       "oauth_client": [],
       "api_key": [
         {
-          "current_key": "AIzaSyAsG0I4WrrNjVRQI1f3EXUe4XPurJ1R8mY"
+          "current_key": "AIzaSyCXuiBRjCzJKU0o_MkbGZD8uyJVuccEBC8"
         }
       ],
       "services": {

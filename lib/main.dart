@@ -1,3 +1,4 @@
+import 'dart:developer' as developer;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'core/constants/app_strings.dart';
@@ -17,6 +18,17 @@ void main() async {
 
   // Initialize Firebase and Firebase Cloud Messaging (FCM)
   await FcmService.initialize();
+
+  // Generate / retrieve Firebase token and log it
+  try {
+    final fcmToken = await FcmService.getFcmToken();
+    debugPrint('================================================================');
+    debugPrint('🔥 [FIREBASE FCM TOKEN (main.dart)]: $fcmToken');
+    debugPrint('================================================================');
+    developer.log(fcmToken ?? 'NO_TOKEN', name: 'FIREBASE_TOKEN');
+  } catch (e) {
+    debugPrint('⚠️ [Firebase Token Error in main.dart]: $e');
+  }
 
   // Initialize Global Incoming Call Manager for agents
   IncomingCallManager.instance.initialize();

@@ -41,6 +41,17 @@ const AndroidNotificationChannel _messagesChannel = AndroidNotificationChannel(
   audioAttributesUsage: AudioAttributesUsage.notification,
 );
 
+const AndroidNotificationChannel _defaultChannel = AndroidNotificationChannel(
+  'high_importance_channel',
+  'Incoming Calls & Alerts',
+  description:
+      'High priority notifications for incoming audio calls and critical alerts',
+  importance: Importance.high,
+  playSound: true,
+  enableVibration: true,
+  showBadge: true,
+);
+
 /// Helper to determine if a push payload represents a call cancellation, rejection, or end event.
 bool isCallCancellationPayload(
   Map<String, dynamic> data, {
@@ -222,6 +233,7 @@ Future<void> firebaseMessagingBackgroundHandler(RemoteMessage message) async {
           >();
       await androidPlugin?.createNotificationChannel(_incomingCallsChannel);
       await androidPlugin?.createNotificationChannel(_messagesChannel);
+      await androidPlugin?.createNotificationChannel(_defaultChannel);
 
       if (isCall) {
         final rawCaller =
@@ -461,11 +473,11 @@ class FcmService {
         '🔔 [FCM] Notification authorization status: ${settings.authorizationStatus}',
       );
 
-      // 4. Foreground presentation options (suppress OS heads-up while app is open)
+      // 4. Foreground presentation options
       await messaging.setForegroundNotificationPresentationOptions(
-        alert: false,
-        badge: false,
-        sound: false,
+        alert: true,
+        badge: true,
+        sound: true,
       );
 
       // 5. Fetch & persist FCM Token
@@ -500,8 +512,7 @@ class FcmService {
         debugPrint('📦 [FCM Foreground Data]: ${message.data}');
         _onMessageController.add(message);
 
-        // In foreground, the in-app UI handles the incoming call/screen directly.
-        // If this message represents a cancellation, cancel any active notification.
+        // In foreground, unpack payload
         final Map<String, dynamic> data = {};
         if (message.data.isNotEmpty) {
           data.addAll(message.data);
@@ -526,11 +537,14 @@ class FcmService {
             }
           }
         }
-        if (isCallCancellationPayload(
+
+        final isCancelled = isCallCancellationPayload(
           data,
           title: message.notification?.title,
           body: message.notification?.body,
-        )) {
+        );
+
+        if (isCancelled) {
           final callId =
               int.tryParse(
                 data['call_id']?.toString() ?? data['id']?.toString() ?? '',
@@ -538,6 +552,49 @@ class FcmService {
               0;
           await AgoraService().stopRingtone();
           await cancelCallNotification(callId);
+          return;
+        }
+
+        // Display heads-up notification in foreground if message has notification payload or title/body
+        final notifTitle = message.notification?.title ?? data['title']?.toString();
+        final notifBody = message.notification?.body ?? data['body']?.toString();
+
+        final type = data['type']?.toString().toLowerCase() ?? '';
+        final isCall = type.contains('call') ||
+            type.contains('incoming') ||
+            data['call_id'] != null ||
+            data['channel_name'] != null;
+
+        if (isCall) {
+          await showIncomingCallNotification(
+            data,
+            fallbackTitle: notifTitle,
+            fallbackBody: notifBody,
+          );
+        } else if ((notifTitle != null && notifTitle.isNotEmpty) ||
+            (notifBody != null && notifBody.isNotEmpty)) {
+          final notifId = DateTime.now().millisecondsSinceEpoch % 100000;
+          const standardDetails = AndroidNotificationDetails(
+            'high_importance_channel',
+            'Incoming Calls & Alerts',
+            channelDescription:
+                'High priority notifications for incoming audio calls and critical alerts',
+            icon: '@mipmap/ic_launcher',
+            importance: Importance.high,
+            priority: Priority.high,
+            playSound: true,
+            enableVibration: true,
+          );
+          await _localNotifications.show(
+            notifId,
+            notifTitle ?? 'Notification',
+            notifBody ?? '',
+            const NotificationDetails(android: standardDetails),
+            payload: jsonEncode(data),
+          );
+          debugPrint(
+            '🔔 [FCM Foreground] Displayed heads-up banner: $notifTitle - $notifBody',
+          );
         }
       });
 
@@ -584,6 +641,7 @@ class FcmService {
           >();
       await androidPlugin?.createNotificationChannel(_incomingCallsChannel);
       await androidPlugin?.createNotificationChannel(_messagesChannel);
+      await androidPlugin?.createNotificationChannel(_defaultChannel);
 
       // Check if app was launched directly by tapping a local notification
       final launchDetails = await _localNotifications
