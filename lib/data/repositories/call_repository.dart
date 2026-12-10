@@ -180,7 +180,11 @@ class CallApiRepository implements ICallRepository {
         requiresAuth: true,
       );
 
-      // Also call calls/end/ endpoint as fallback
+      if (response.isSuccess && response.rawData is Map) {
+        return response.rawData as Map<String, dynamic>;
+      }
+
+      // Only call calls/end/ endpoint as fallback if primary status update failed
       if (validStatus == 'rejected' || validStatus == 'completed' || validStatus == 'cancelled') {
         try {
           await _apiService.post(
@@ -189,10 +193,6 @@ class CallApiRepository implements ICallRepository {
             requiresAuth: true,
           );
         } catch (_) {}
-      }
-
-      if (response.isSuccess && response.rawData is Map) {
-        return response.rawData as Map<String, dynamic>;
       }
     } catch (e) {
       debugPrint('⚠️ [CallApiRepository] updateCallStatus error: $e');

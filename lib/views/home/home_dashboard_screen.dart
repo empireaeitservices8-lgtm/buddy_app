@@ -5,6 +5,7 @@ import 'dart:io';
 import '../widgets/toast_utils.dart';
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:url_launcher/url_launcher.dart';
 import '../../core/constants/app_colors.dart';
 import '../../core/services/fcm_service.dart';
 import '../../core/theme/app_theme.dart';
@@ -31,6 +32,9 @@ class HomeDashboardScreen extends StatefulWidget {
 class _HomeDashboardScreenState extends State<HomeDashboardScreen> {
   late final HomeViewModel _viewModel;
   final TextEditingController _searchController = TextEditingController();
+  bool _isCallSheetOpen = false;
+  bool _isHandlingPostCall = false;
+  MatchProfile? _trackedCallMatch;
 
   @override
   void initState() {
@@ -68,6 +72,12 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen> {
       showNeoToast(context, _viewModel.errorMessage!, isError: true);
       _viewModel.clearError();
     }
+    if (_trackedCallMatch != null &&
+        _viewModel.activeCallMatch == null &&
+        !_isCallSheetOpen &&
+        !_isHandlingPostCall) {
+      _handlePostCallFlow();
+    }
     if (_viewModel.isLoggedOut) {
       if (mounted) {
         Navigator.of(context).pushAndRemoveUntil(
@@ -92,7 +102,75 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen> {
     }
   }
 
+  Future<void> _openLiveCallSheet() async {
+    if (_isCallSheetOpen || _viewModel.activeCallMatch == null || !mounted) {
+      return;
+    }
+    setState(() => _isCallSheetOpen = true);
+    try {
+      await LiveCallBottomSheet.show(context, _viewModel);
+    } finally {
+      if (mounted) {
+        setState(() => _isCallSheetOpen = false);
+      } else {
+        _isCallSheetOpen = false;
+      }
+    }
+
+    // Only run post-call sheets if the call actually ended (not minimized via Back)
+    if (mounted && _viewModel.activeCallMatch == null) {
+      await _handlePostCallFlow();
+    }
+  }
+
+  Future<void> _handlePostCallFlow() async {
+    final match = _trackedCallMatch;
+    if (match == null || _isHandlingPostCall || !mounted) return;
+    _isHandlingPostCall = true;
+    _trackedCallMatch = null;
+
+    try {
+      final wasConnected = _viewModel.wasLastCallConnected;
+      final callEndedDueToZeroCoins =
+          _viewModel.isCallEndedDueToZeroCoins || _viewModel.walletCoins <= 0;
+      final lastCallId =
+          _viewModel.lastEndedCallId ?? _viewModel.lastCallRequest?.callId;
+      _viewModel.consumeZeroCoinsCallEndFlag();
+
+      // 1. If call ended because coins depleted to 0, FIRST show the coin recharge sheet:
+      if (mounted && callEndedDueToZeroCoins) {
+        await ZeroCoinsBottomSheet.show(
+          context,
+          _viewModel,
+          title: 'Call Ended - Out of Coins! 🪙',
+          message:
+              'Your coin balance became 0 during the call. Add or purchase coins to call again!',
+        );
+      }
+
+      // 2. AFTER that (or after normal call ended), show the rating sheet after every connected call:
+      if (mounted && wasConnected) {
+        await AgentRatingBottomSheet.show(
+          context,
+          agentId: match.id,
+          agentName: match.name,
+          agentAvatar: match.avatarUrl,
+          category: match.professionCategory,
+          callId: lastCallId,
+        );
+      }
+    } finally {
+      _isHandlingPostCall = false;
+    }
+  }
+
   Future<void> _startCall(MatchProfile match) async {
+    // If a call is already active, return to the ongoing call screen instead of starting a new one
+    if (_viewModel.activeCallMatch != null) {
+      await _openLiveCallSheet();
+      return;
+    }
+
     if (_viewModel.walletCoins <= 0) {
       await ZeroCoinsBottomSheet.show(
         context,
@@ -104,38 +182,9 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen> {
       return;
     }
 
+    _trackedCallMatch = match;
     _viewModel.startCall(match);
-    await LiveCallBottomSheet.show(context, _viewModel);
-
-    final wasConnected = _viewModel.wasLastCallConnected;
-    final callEndedDueToZeroCoins =
-        _viewModel.isCallEndedDueToZeroCoins || _viewModel.walletCoins <= 0;
-    final lastCallId =
-        _viewModel.lastEndedCallId ?? _viewModel.lastCallRequest?.callId;
-    _viewModel.consumeZeroCoinsCallEndFlag();
-
-    // 1. If call ended because coins depleted to 0, FIRST show the coin recharge sheet:
-    if (mounted && callEndedDueToZeroCoins) {
-      await ZeroCoinsBottomSheet.show(
-        context,
-        _viewModel,
-        title: 'Call Ended - Out of Coins! 🪙',
-        message:
-            'Your coin balance became 0 during the call. Add or purchase coins to call again!',
-      );
-    }
-
-    // 2. AFTER that (or after normal call ended), show the rating sheet after every connected call:
-    if (mounted && wasConnected) {
-      await AgentRatingBottomSheet.show(
-        context,
-        agentId: match.id,
-        agentName: match.name,
-        agentAvatar: match.avatarUrl,
-        category: match.professionCategory,
-        callId: lastCallId,
-      );
-    }
+    await _openLiveCallSheet();
   }
 
   @override
@@ -144,6 +193,7 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen> {
       listenable: _viewModel,
       builder: (context, _) => PopScope(
         canPop:
+            _viewModel.activeCallMatch == null &&
             _viewModel.activeTab == 0 &&
             _viewModel.exploreStep == HomeExploreStep.intentSelection,
         onPopInvokedWithResult: (didPop, result) {
@@ -153,6 +203,11 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen> {
             } else if (_viewModel.exploreStep !=
                 HomeExploreStep.intentSelection) {
               _viewModel.goBackInExplore();
+            } else if (_viewModel.activeCallMatch != null) {
+              showNeoToast(
+                context,
+                'Call is still active. Tap the green bar above to return.',
+              );
             }
           }
         },
@@ -216,6 +271,10 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen> {
               builder: (context, _) {
                 return Column(
                   children: [
+                    // Floating Ongoing Call Return Bar (visible when call is minimized)
+                    if (_viewModel.activeCallMatch != null && !_isCallSheetOpen)
+                      _buildOngoingCallBanner(_viewModel.activeCallMatch!),
+
                     // Top App Bar / Header
                     _buildTopHeader(),
 
@@ -296,6 +355,104 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen> {
             },
           ),
         ],
+      ),
+    );
+  }
+
+  /// Persistent top bar shown when a user call is minimized via Back button.
+  /// Tapping it returns directly to the live call screen without disconnecting.
+  Widget _buildOngoingCallBanner(MatchProfile match) {
+    final isAttended = _viewModel.isCallAttended;
+    final statusText = isAttended
+        ? 'On call with ${match.name}'
+        : 'Calling ${match.name}...';
+    final timerText = isAttended ? _viewModel.formattedCallDuration : 'Ringing';
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+      child: GestureDetector(
+        onTap: _openLiveCallSheet,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+          decoration: BoxDecoration(
+            color: const Color(0xFF22C55E),
+            borderRadius: BorderRadius.circular(18),
+            border: Border.all(color: AppColors.strokeBlack, width: 2.4),
+            boxShadow: const [
+              BoxShadow(
+                color: AppColors.strokeBlack,
+                offset: Offset(3, 3),
+                blurRadius: 0,
+              ),
+            ],
+          ),
+          child: Row(
+            children: [
+              Container(
+                width: 34,
+                height: 34,
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  shape: BoxShape.circle,
+                  border: Border.all(color: AppColors.strokeBlack, width: 2.0),
+                ),
+                child: const Icon(
+                  Icons.phone_in_talk_rounded,
+                  size: 18,
+                  color: Color(0xFF15803D),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      statusText,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w900,
+                        color: Colors.white,
+                        letterSpacing: -0.2,
+                      ),
+                    ),
+                    const Text(
+                      'Tap to return to call',
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
+                        color: Color(0xFFECFDF5),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 8),
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 5,
+                ),
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: AppColors.strokeBlack, width: 1.8),
+                ),
+                child: Text(
+                  timerText,
+                  style: const TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w900,
+                    color: AppColors.textBlack,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }
@@ -1852,12 +2009,16 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen> {
               children: [
                 Row(
                   children: [
-                    Text(
-                      item.name,
-                      style: const TextStyle(
-                        fontSize: 16,
-                        fontWeight: FontWeight.w900,
-                        color: AppColors.textBlack,
+                    Flexible(
+                      child: Text(
+                        item.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.w900,
+                          color: AppColors.textBlack,
+                        ),
                       ),
                     ),
                     const SizedBox(width: 4),
@@ -1868,21 +2029,73 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen> {
                     ),
                   ],
                 ),
-                const SizedBox(height: 3),
-                Row(
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 4,
                   children: [
-                    const Icon(
-                      Icons.access_time_rounded,
-                      size: 13,
-                      color: Color(0xFF7E849E),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 3,
+                      ),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFEEF2FF),
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(
+                          color: AppColors.strokeBlack,
+                          width: 1.2,
+                        ),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Icon(
+                            Icons.timer_outlined,
+                            size: 12,
+                            color: AppColors.textBlack,
+                          ),
+                          const SizedBox(width: 3),
+                          Text(
+                            item.duration,
+                            style: const TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w800,
+                              color: AppColors.textBlack,
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
-                    const SizedBox(width: 4),
-                    Text(
-                      '${item.timeAgo} • ${item.duration}',
-                      style: const TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w600,
-                        color: Color(0xFF7E849E),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 3,
+                      ),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFFFF7CE),
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(
+                          color: AppColors.strokeBlack,
+                          width: 1.2,
+                        ),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Text('🪙', style: TextStyle(fontSize: 10.5)),
+                          const SizedBox(width: 3),
+                          Text(
+                            item.coinsDeducted > 0
+                                ? '-${item.coinsDeducted} coins'
+                                : '0 coins',
+                            style: const TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w800,
+                              color: AppColors.textBlack,
+                            ),
+                          ),
+                        ],
                       ),
                     ),
                   ],
@@ -1890,6 +2103,7 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen> {
               ],
             ),
           ),
+          const SizedBox(width: 8),
 
           GestureDetector(
             onTap: () {
@@ -2272,7 +2486,7 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen> {
                   _buildMenuItem(
                     icon: Icons.security_rounded,
                     title: 'Privacy & Security',
-                    onTap: () {},
+                    onTap: _openPrivacyPolicy,
                   ),
                   const Divider(
                     height: 1,
@@ -2291,6 +2505,37 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen> {
         ),
       ),
     );
+  }
+
+  Future<void> _openPrivacyPolicy() async {
+    final uri = Uri.parse('https://www.gabytalk.com/privacy-policy');
+    try {
+      final launched = await launchUrl(
+        uri,
+        mode: LaunchMode.externalApplication,
+      );
+      if (!launched) {
+        final fallback = await launchUrl(
+          uri,
+          mode: LaunchMode.platformDefault,
+        );
+        if (!fallback && mounted) {
+          showNeoToast(
+            context,
+            'Could not open Privacy Policy.',
+            isError: true,
+          );
+        }
+      }
+    } catch (_) {
+      if (mounted) {
+        showNeoToast(
+          context,
+          'Could not open Privacy Policy.',
+          isError: true,
+        );
+      }
+    }
   }
 
   Widget _buildAvatarImage(String? avatarUrl) {

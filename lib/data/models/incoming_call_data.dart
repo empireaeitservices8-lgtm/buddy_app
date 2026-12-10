@@ -23,6 +23,17 @@ class IncomingCallData {
     this.uid = 0,
   });
 
+  static const Set<String> _commonMaleYNames = {
+    'ajay', 'vijay', 'sanjay', 'vinay', 'uday', 'abhay', 'akshay', 'pranay',
+    'dhananjay', 'mrityunjay', 'sunny', 'tony', 'johnny', 'danny', 'bobby',
+    'sammy', 'harry', 'henry', 'jerry', 'terry', 'larry', 'gary', 'barry',
+    'perry', 'cory', 'rory', 'troy', 'roy', 'joy', 'benny', 'denny', 'kenny',
+    'lenny', 'vinny', 'jimmy', 'timmy', 'tommy', 'billy', 'willy', 'mickey',
+    'ricky', 'vicky', 'rocky', 'lucky', 'monty', 'bunty', 'sonny', 'joby',
+    'toby', 'jiby', 'siby', 'shiby', 'soby', 'roby', 'shoby', 'binoy',
+    'manoy', 'sanoy', 'jony', 'rony', 'sony', 'boby',
+  };
+
   bool get isFemale {
     final g = (callerGender ?? '').trim().toLowerCase();
     if (g == 'female' ||
@@ -41,10 +52,18 @@ class IncomingCallData {
       return false;
     }
     final n = callerName.trim().toLowerCase();
-    return n.endsWith('a') ||
-        n.endsWith('i') ||
-        n.endsWith('e') ||
-        n.contains('girl');
+    final firstName = n.split(RegExp(r'\s+')).first;
+    if (firstName.isEmpty) return false;
+    if (firstName.endsWith('a') ||
+        firstName.endsWith('i') ||
+        firstName.endsWith('e') ||
+        n.contains('girl')) {
+      return true;
+    }
+    if (firstName.endsWith('y') && !_commonMaleYNames.contains(firstName)) {
+      return true;
+    }
+    return false;
   }
 
   bool get isMale => !isFemale;
@@ -136,12 +155,21 @@ class IncomingCallData {
           data['avatar']?.toString() ??
           data['profile_picture']?.toString() ??
           data['profile_picture_url']?.toString(),
-      callerGender: data['caller_gender']?.toString() ??
-          data['gender']?.toString() ??
-          data['user_gender']?.toString() ??
-          data['client_gender']?.toString() ??
-          (data['caller'] is Map ? data['caller']['gender']?.toString() : null) ??
-          (data['user'] is Map ? data['user']['gender']?.toString() : null),
+      callerGender: _firstNonEmpty([
+        data['gender'],
+        data['caller_gender'],
+        data['callerGender'],
+        data['user_gender'],
+        data['userGender'],
+        data['client_gender'],
+        data['clientGender'],
+        data['sex'],
+        data['caller_sex'],
+        if (data['caller'] is Map) data['caller']['gender'],
+        if (data['user'] is Map) data['user']['gender'],
+        if (data['other_user'] is Map) data['other_user']['gender'],
+        if (data['sender'] is Map) data['sender']['gender'],
+      ]),
       channelName: rawChannel,
       category: data['category']?.toString() ??
           data['category_name']?.toString() ??
@@ -161,6 +189,17 @@ class IncomingCallData {
             data['receiverId'],
       ),
     );
+  }
+
+  static String? _firstNonEmpty(List<dynamic> candidates) {
+    for (final value in candidates) {
+      if (value == null) continue;
+      final str = value.toString().trim();
+      if (str.isNotEmpty && str.toLowerCase() != 'null') {
+        return str;
+      }
+    }
+    return null;
   }
 
   static int _parseInt(dynamic value) {

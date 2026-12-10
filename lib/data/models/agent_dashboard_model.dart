@@ -254,13 +254,17 @@ class AgentDutyModel {
     final seconds = todayDutySeconds > 0
         ? todayDutySeconds
         : activeSessionSeconds;
-    if (seconds <= 0) return '0m';
+    if (seconds <= 0) return '0s';
     final hours = seconds ~/ 3600;
     final minutes = (seconds % 3600) ~/ 60;
+    final remSeconds = seconds % 60;
     if (hours > 0) {
       return '${hours}h ${minutes}m';
     }
-    return '${minutes}m';
+    if (minutes > 0) {
+      return remSeconds > 0 ? '${minutes}m ${remSeconds}s' : '${minutes}m';
+    }
+    return '${remSeconds}s';
   }
 }
 
@@ -432,10 +436,21 @@ class AgentSessionModel {
       return false;
     }
     final n = (callerName ?? '').trim().toLowerCase();
-    return n.endsWith('a') ||
-        n.endsWith('i') ||
-        n.endsWith('e') ||
-        n.contains('girl');
+    final firstName = n.split(RegExp(r'\s+')).first;
+    if (firstName.isEmpty) return false;
+    if (firstName.endsWith('a') ||
+        firstName.endsWith('i') ||
+        firstName.endsWith('e') ||
+        n.contains('girl')) {
+      return true;
+    }
+    const commonMaleYNames = {
+      'ajay', 'vijay', 'sanjay', 'vinay', 'uday', 'abhay', 'akshay', 'pranay',
+      'sunny', 'tony', 'bobby', 'harry', 'henry', 'roy', 'joy', 'benny',
+      'joby', 'toby', 'jiby', 'siby', 'shoby', 'binoy', 'vicky', 'ricky',
+      'rocky', 'lucky', 'monty', 'bunty', 'sonny',
+    };
+    return firstName.endsWith('y') && !commonMaleYNames.contains(firstName);
   }
 
   bool get isMale => !isFemale;

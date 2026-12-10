@@ -363,7 +363,7 @@ class _GlobalIncomingCallOverlayState extends State<GlobalIncomingCallOverlay>
                       ],
                     ),
                     child: Text(
-                      '${_callManager.callTopic} • ${_callManager.callRateText}',
+                      _callManager.callTopic,
                       style: const TextStyle(
                         fontSize: 12,
                         fontWeight: FontWeight.w800,

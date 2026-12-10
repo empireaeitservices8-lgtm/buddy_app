@@ -372,51 +372,17 @@ class _AgentProfileScreenState extends State<AgentProfileScreen> {
                     ),
                     const SizedBox(height: 6),
 
-                    // Rate Badge
-                    Row(
-                      children: [
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 8,
-                            vertical: 2,
-                          ),
-                          decoration: BoxDecoration(
-                            color: const Color(0xFFFEF3C7),
-                            borderRadius: BorderRadius.circular(10),
-                            border: Border.all(
-                              color: AppColors.strokeBlack,
-                              width: 1.2,
-                            ),
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              const Text('🪙 ', style: TextStyle(fontSize: 10)),
-                              Text(
-                                '${_viewModel.selectedRate} coins/sec',
-                                style: const TextStyle(
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.w800,
-                                  color: AppColors.textBlack,
-                                ),
-                              ),
-                            ],
+                    if (profile?.agentId != null)
+                      Text(
+                        'ID: #${profile!.agentId}',
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w700,
+                          color: AppColors.textSecondary.withValues(
+                            alpha: 0.8,
                           ),
                         ),
-                        const SizedBox(width: 8),
-                        if (profile?.agentId != null)
-                          Text(
-                            'ID: #${profile!.agentId}',
-                            style: TextStyle(
-                              fontSize: 11,
-                              fontWeight: FontWeight.w700,
-                              color: AppColors.textSecondary.withValues(
-                                alpha: 0.8,
-                              ),
-                            ),
-                          ),
-                      ],
-                    ),
+                      ),
                   ],
                 ),
               ),
@@ -702,16 +668,17 @@ class _AgentProfileScreenState extends State<AgentProfileScreen> {
         const SizedBox(width: 12),
         Expanded(
           child: _buildStatMiniCard(
-            title: 'EARNED TODAY',
-            value: '${_viewModel.todayEarned} 🪙',
-            icon: Icons.monetization_on_rounded,
-            badgeColor: const Color(0xFFFEF3C7),
+            title: 'TOTAL EARNED',
+            value: _viewModel.formattedTotalEarnedBalance,
+            icon: Icons.currency_rupee_rounded,
+            badgeColor: const Color(0xFFD1FAE5),
+            valueColor: const Color(0xFF00A79D),
           ),
         ),
         const SizedBox(width: 12),
         Expanded(
           child: _buildStatMiniCard(
-            title: 'DUTY TIME',
+            title: 'TOTAL DURATION',
             value: _viewModel.dutyTime,
             icon: Icons.timer_rounded,
             badgeColor: const Color(0xFFFFE4E6),
@@ -726,6 +693,7 @@ class _AgentProfileScreenState extends State<AgentProfileScreen> {
     required String value,
     required IconData icon,
     required Color badgeColor,
+    Color valueColor = AppColors.textBlack,
   }) {
     return Container(
       padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 10),
@@ -749,10 +717,10 @@ class _AgentProfileScreenState extends State<AgentProfileScreen> {
           const SizedBox(height: 6),
           Text(
             value,
-            style: const TextStyle(
+            style: TextStyle(
               fontSize: 13,
               fontWeight: FontWeight.w900,
-              color: AppColors.textBlack,
+              color: valueColor,
             ),
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
@@ -961,6 +929,39 @@ class _AgentProfileScreenState extends State<AgentProfileScreen> {
               ),
             ],
           ),
+
+          // Feedback Tags (e.g. "Patient & Kind", "Very Empathetic")
+          if (review.tags.isNotEmpty) ...[
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: review.tags.map((tag) {
+                return Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 4,
+                  ),
+                  decoration: BoxDecoration(
+                    color: AppColors.accentLavenderLight,
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(
+                      color: AppColors.strokeBlack,
+                      width: 1.2,
+                    ),
+                  ),
+                  child: Text(
+                    tag,
+                    style: const TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w800,
+                      color: AppColors.textBlack,
+                    ),
+                  ),
+                );
+              }).toList(),
+            ),
+          ],
 
           // Feedback Quote
           if (review.feedback.isNotEmpty) ...[

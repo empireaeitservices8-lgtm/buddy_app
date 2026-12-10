@@ -63,18 +63,34 @@ bool isCallCancellationPayload(
       (body == null || body.isEmpty)) {
     return false;
   }
-  final type = data['type']?.toString().toLowerCase() ?? '';
-  final action = data['action']?.toString().toLowerCase() ?? '';
-  final status = data['status']?.toString().toLowerCase() ?? '';
+  final type = data['type']?.toString().trim().toLowerCase() ?? '';
+  final action = data['action']?.toString().trim().toLowerCase() ?? '';
+  final status = data['status']?.toString().trim().toLowerCase() ?? '';
   final t = (data['title']?.toString() ?? title ?? '').toLowerCase();
   final b = (data['body']?.toString() ?? body ?? '').toLowerCase();
-  final reason = data['reason']?.toString().toLowerCase() ?? '';
-  final event = data['event']?.toString().toLowerCase() ?? '';
+  final reason = data['reason']?.toString().trim().toLowerCase() ?? '';
+  final event = data['event']?.toString().trim().toLowerCase() ?? '';
+
+  // Explicitly treat active/incoming call statuses as NOT cancelled
+  // (avoids substring false positives such as "pending".contains("end")).
+  if (status == 'pending' ||
+      status == 'ringing' ||
+      status == 'requested' ||
+      status == 'initiated' ||
+      status == 'calling' ||
+      status == 'incoming' ||
+      status == 'accepted' ||
+      status == 'connected' ||
+      status == 'ongoing') {
+    return false;
+  }
+
+  final endWordRegex = RegExp(r'(^|[_\-\s])(end|ended|call_end|call_ended)($|[_\-\s])');
 
   return type.contains('cancel') ||
       type.contains('reject') ||
       type.contains('decline') ||
-      type.contains('end') ||
+      endWordRegex.hasMatch(type) ||
       type.contains('missed') ||
       type.contains('busy') ||
       type.contains('hangup') ||
@@ -82,14 +98,16 @@ bool isCallCancellationPayload(
       action.contains('cancel') ||
       action.contains('reject') ||
       action.contains('decline') ||
-      action.contains('end') ||
+      endWordRegex.hasMatch(action) ||
       status.contains('cancel') ||
       status.contains('reject') ||
       status.contains('decline') ||
-      status.contains('end') ||
-      status.contains('completed') ||
-      status.contains('missed') ||
-      status.contains('finished') ||
+      status == 'end' ||
+      status == 'ended' ||
+      status == 'completed' ||
+      status == 'missed' ||
+      status == 'finished' ||
+      status == 'failed' ||
       t.contains('reject') ||
       t.contains('cancel') ||
       t.contains('declined') ||
@@ -106,7 +124,7 @@ bool isCallCancellationPayload(
       reason.contains('cancel') ||
       event.contains('reject') ||
       event.contains('cancel') ||
-      event.contains('end');
+      endWordRegex.hasMatch(event);
 }
 
 /// Top-level background message handler for Firebase Cloud Messaging.

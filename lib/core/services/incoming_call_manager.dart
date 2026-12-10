@@ -205,6 +205,10 @@ class IncomingCallManager extends ChangeNotifier {
         return;
       }
 
+      // Give newly arrived incoming call a brief grace window before polling
+      // so eventual consistency on backend endpoints doesn't falsely dismiss it.
+      if (elapsedMs < 3000) return;
+
       // Check backend to verify if caller cancelled or call was ended
       try {
         final token = await TokenManager().getAccessToken() ??
@@ -263,7 +267,7 @@ class IncomingCallManager extends ChangeNotifier {
                 if (item is Map) {
                   final logId = int.tryParse(item['id']?.toString() ?? item['call_id']?.toString() ?? '');
                   final logStatus = item['status']?.toString().toUpperCase() ?? '';
-                  if (logId == callData.callId || (callData.callId <= 0 && rawList.indexOf(item) == 0)) {
+                  if (callData.callId > 0 && logId == callData.callId) {
                     if (logStatus == 'REJECTED' ||
                         logStatus == 'REJECT' ||
                         logStatus == 'CANCELLED' ||
@@ -307,7 +311,6 @@ class IncomingCallManager extends ChangeNotifier {
             'call',
             'current_call',
             'call_request',
-            'latest_call',
           ]) {
             if (dataJson[key] is Map<String, dynamic>) {
               activeCallMap = dataJson[key] as Map<String, dynamic>;
@@ -323,6 +326,9 @@ class IncomingCallManager extends ChangeNotifier {
                 activeCallMap['id'] ?? activeCallMap['call_id'];
             final status =
                 activeCallMap['status']?.toString().toLowerCase() ?? '';
+            final isSameCall = callData.callId > 0 &&
+                activeCallId != null &&
+                activeCallId.toString() == callData.callId.toString();
             final isCancelled = status == 'cancelled' ||
                 status == 'cancel' ||
                 status == 'rejected' ||
@@ -332,9 +338,7 @@ class IncomingCallManager extends ChangeNotifier {
                 status == 'missed' ||
                 status == 'declined';
 
-            if (isCancelled ||
-                (activeCallId != null &&
-                    activeCallId.toString() != callData.callId.toString())) {
+            if (isSameCall && isCancelled) {
               debugPrint(
                 '📞 [IncomingCallManager] Call #${callData.callId} is no longer active on server ($status). Dismissing.',
               );
@@ -343,7 +347,7 @@ class IncomingCallManager extends ChangeNotifier {
               dismissIncomingCall(reason: 'Caller cancelled or call ended');
               return;
             }
-          } else if (elapsedMs >= 2000) {
+          } else if (elapsedMs >= 3000) {
             final recent = dataJson['recent_sessions'] ?? dataJson['recentSessions'] ?? dataJson['sessions'];
             if (recent is List && recent.isNotEmpty) {
               for (final s in recent) {

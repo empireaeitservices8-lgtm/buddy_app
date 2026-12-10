@@ -66,8 +66,10 @@ class _AudioCallScreenState extends State<AudioCallScreen>
 
   @override
   Widget build(BuildContext context) {
-    return Consumer<CallViewModel>(
-      builder: (context, vm, child) {
+    return PopScope(
+      canPop: false,
+      child: Consumer<CallViewModel>(
+        builder: (context, vm, child) {
         final call = vm.callModel ?? widget.callModel;
         final targetName = call.isOutgoing
             ? (call.receiverName.isNotEmpty ? call.receiverName : 'Tester')
@@ -672,6 +674,7 @@ class _AudioCallScreenState extends State<AudioCallScreen>
           ),
         );
       },
+      ),
     );
   }
 }

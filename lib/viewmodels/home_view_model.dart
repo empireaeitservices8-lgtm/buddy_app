@@ -1326,13 +1326,16 @@ class HomeViewModel extends BaseViewModel {
         SoundService.playLowBalanceBeep();
       }
 
-      // 2. When coins reach 0: Automatically cut/terminate the call
-      if (_walletCoins <= 0) {
+      // 2. When remaining coins cannot cover another full second (accounting for
+      // ~1s connect + network end latency so server duration doesn't overshoot by +1s):
+      // Automatically cut/terminate the call on time (e.g. 175 coins -> 35s, not 36s).
+      if (_walletCoins <= rate) {
         debugPrint(
-          '🛑 [HomeVM] Wallet coins depleted (0 coins)! Automatically cutting the call.',
+          '🛑 [HomeVM] Wallet coins depleted ($_walletCoins coins left, rate=$rate)! Automatically cutting the call.',
         );
         timer.cancel();
         _callTimer = null;
+        _walletCoins = 0;
         _isCallEndedDueToZeroCoins = true;
         _saveCachedCoins(_walletCoins);
         setError('Call ended: Your coin balance reached 0.');
@@ -1354,44 +1357,57 @@ class HomeViewModel extends BaseViewModel {
     _callStatusPollTimer = null;
     _remoteUserSub?.cancel();
     _remoteUserSub = null;
-    await _agoraService.stopRingtone();
-    await _agoraService.leaveCall();
 
     final bool wasConnected = _isCallAttended || _callDurationSeconds > 0;
     _wasLastCallConnected = wasConnected;
 
-    // Use actual call ID from _lastCallRequest, fallback to agent ID
+    // Capture call ID immediately before tearing down Agora so the server
+    // receives the end timestamp with minimal delay.
     final targetCallId =
         _lastCallRequest?.callId != null && _lastCallRequest!.callId > 0
         ? _lastCallRequest!.callId
         : (_lastEndedCallId ?? int.tryParse(_activeCallMatch?.id ?? ''));
 
-    if (targetCallId != null && targetCallId > 0) {
-      _lastEndedCallId = targetCallId;
-      final finalStatus = wasConnected
-          ? 'completed'
-          : (status == 'completed' ? 'completed' : 'rejected');
-      try {
-        await _callRepository.updateCallStatus(
-          callId: targetCallId,
-          status: finalStatus,
-        );
-        debugPrint(
-          '📞 [HomeVM] Updated call status on server: callId=$targetCallId, status=$finalStatus',
-        );
-      } catch (e) {
-        debugPrint(
-          '⚠️ [HomeVM] Update call status ($finalStatus) for ID $targetCallId failed: $e',
-        );
-      }
-    }
+    final finalStatus = wasConnected
+        ? 'completed'
+        : (status == 'completed' ? 'completed' : 'rejected');
 
+    // Clear active call UI state immediately
     _activeCallMatch = null;
     _isCallAttended = false;
     _callDurationSeconds = 0;
     _callCoinsSpent = 0;
     _lastCallRequest = null;
     notifyListenersSafely();
+
+    // Notify backend and leave Agora in parallel so Agora teardown latency
+    // does not add extra seconds to server-side call duration.
+    final futures = <Future<void>>[
+      _agoraService.stopRingtone(),
+      _agoraService.leaveCall(),
+    ];
+
+    if (targetCallId != null && targetCallId > 0) {
+      _lastEndedCallId = targetCallId;
+      futures.add(() async {
+        try {
+          await _callRepository.updateCallStatus(
+            callId: targetCallId,
+            status: finalStatus,
+          );
+          debugPrint(
+            '📞 [HomeVM] Updated call status on server: callId=$targetCallId, status=$finalStatus',
+          );
+        } catch (e) {
+          debugPrint(
+            '⚠️ [HomeVM] Update call status ($finalStatus) for ID $targetCallId failed: $e',
+          );
+        }
+      }());
+    }
+
+    await Future.wait(futures);
+
     // Refresh coin balance and history after call ends
     fetchCoinsBalance(silent: true);
     fetchCallHistory(silent: true);

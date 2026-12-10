@@ -11,6 +11,7 @@ import '../../viewmodels/agent_dashboard_view_model.dart';
 
 import '../splash/splash_screen.dart';
 import 'agent_profile_screen.dart';
+import 'agent_recent_calls_screen.dart';
 
 class AgentDashboardScreen extends StatefulWidget {
   const AgentDashboardScreen({super.key});
@@ -636,18 +637,63 @@ class _AgentDashboardScreenState extends State<AgentDashboardScreen>
           children: [
             const SizedBox(height: 4),
 
-            // Recent Sessions Section
-            const Text(
-              'Recent Handled Calls',
-              style: TextStyle(
-                fontSize: 18,
-                fontWeight: FontWeight.w900,
-                color: AppColors.textBlack,
-              ),
+            // Recent Sessions Section Header with View All button
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                const Text(
+                  'Recent Handled Calls',
+                  style: TextStyle(
+                    fontSize: 18,
+                    fontWeight: FontWeight.w900,
+                    color: AppColors.textBlack,
+                  ),
+                ),
+                if (_viewModel.handledSessions.length > 4)
+                  GestureDetector(
+                    onTap: _openAllHandledCallsScreen,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 5,
+                      ),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFFFF3C4),
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(
+                          color: AppColors.strokeBlack,
+                          width: 1.8,
+                        ),
+                        boxShadow: AppTheme.neoShadow(
+                          offset: const Offset(2, 2),
+                        ),
+                      ),
+                      child: const Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            'View All',
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w900,
+                              color: AppColors.textBlack,
+                            ),
+                          ),
+                          SizedBox(width: 4),
+                          Icon(
+                            Icons.arrow_forward_rounded,
+                            size: 14,
+                            color: AppColors.textBlack,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+              ],
             ),
             const SizedBox(height: 12),
 
-            // Session Cards
+            // Session Cards (show latest 4 on Home)
             if (_viewModel.handledSessions.isEmpty)
               Container(
                 padding: const EdgeInsets.symmetric(
@@ -694,7 +740,9 @@ class _AgentDashboardScreenState extends State<AgentDashboardScreen>
               ListView.separated(
                 shrinkWrap: true,
                 physics: const NeverScrollableScrollPhysics(),
-                itemCount: _viewModel.handledSessions.length,
+                itemCount: _viewModel.handledSessions.length > 4
+                    ? 4
+                    : _viewModel.handledSessions.length,
                 separatorBuilder: (_, _) => const SizedBox(height: 12),
                 itemBuilder: (context, index) {
                   final session = _viewModel.handledSessions[index];
@@ -703,6 +751,14 @@ class _AgentDashboardScreenState extends State<AgentDashboardScreen>
               ),
           ],
         ),
+      ),
+    );
+  }
+
+  void _openAllHandledCallsScreen() {
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => AgentRecentCallsScreen(viewModel: _viewModel),
       ),
     );
   }

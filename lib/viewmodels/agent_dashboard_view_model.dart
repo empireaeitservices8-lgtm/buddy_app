@@ -144,7 +144,7 @@ class AgentDashboardViewModel extends BaseViewModel {
   int _selectedRate = 5; // 5, 10, 15
   int _todayEarned = 0;
   int _totalCalls = 0;
-  String _dutyTime = '0m';
+  String _dutyTime = '0s';
   double _rating = 5.0;
 
   // Duty Form Configuration
@@ -501,51 +501,7 @@ class AgentDashboardViewModel extends BaseViewModel {
   }
 
   bool _isCallCancellationPayload(Map<String, dynamic> data) {
-    if (data.isEmpty) return false;
-    final type = data['type']?.toString().toLowerCase() ?? '';
-    final action = data['action']?.toString().toLowerCase() ?? '';
-    final status = data['status']?.toString().toLowerCase() ?? '';
-    final title = data['title']?.toString().toLowerCase() ?? '';
-    final body = data['body']?.toString().toLowerCase() ?? '';
-    final reason = data['reason']?.toString().toLowerCase() ?? '';
-    final event = data['event']?.toString().toLowerCase() ?? '';
-
-    return type.contains('cancel') ||
-        type.contains('reject') ||
-        type.contains('decline') ||
-        type.contains('end') ||
-        type.contains('missed') ||
-        type.contains('busy') ||
-        type.contains('hangup') ||
-        type.contains('cut') ||
-        action.contains('cancel') ||
-        action.contains('reject') ||
-        action.contains('decline') ||
-        action.contains('end') ||
-        status.contains('cancel') ||
-        status.contains('reject') ||
-        status.contains('decline') ||
-        status.contains('end') ||
-        status.contains('completed') ||
-        status.contains('missed') ||
-        status.contains('finished') ||
-        title.contains('reject') ||
-        title.contains('cancel') ||
-        title.contains('declined') ||
-        title.contains('ended') ||
-        title.contains('missed') ||
-        title.contains('cut') ||
-        body.contains('reject') ||
-        body.contains('cancel') ||
-        body.contains('declined') ||
-        body.contains('ended') ||
-        body.contains('missed') ||
-        body.contains('cut') ||
-        reason.contains('reject') ||
-        reason.contains('cancel') ||
-        event.contains('reject') ||
-        event.contains('cancel') ||
-        event.contains('end');
+    return isCallCancellationPayload(data);
   }
 
   int? _lastHandledCallId;
@@ -678,6 +634,8 @@ class AgentDashboardViewModel extends BaseViewModel {
         return;
       }
 
+      if (elapsedMs < 3000) return;
+
       // Check backend to verify if caller cancelled or call was ended
       try {
         await _loadAuthToken();
@@ -735,7 +693,7 @@ class AgentDashboardViewModel extends BaseViewModel {
                 if (item is Map) {
                   final logId = int.tryParse(item['id']?.toString() ?? item['call_id']?.toString() ?? '');
                   final logStatus = item['status']?.toString().toUpperCase() ?? '';
-                  if (logId == callData.callId || (callData.callId <= 0 && rawList.indexOf(item) == 0)) {
+                  if (callData.callId > 0 && logId == callData.callId) {
                     if (logStatus == 'REJECTED' ||
                         logStatus == 'REJECT' ||
                         logStatus == 'CANCELLED' ||
@@ -779,7 +737,6 @@ class AgentDashboardViewModel extends BaseViewModel {
             'call',
             'current_call',
             'call_request',
-            'latest_call',
           ]) {
             if (dataJson[key] is Map<String, dynamic>) {
               activeCallMap = dataJson[key] as Map<String, dynamic>;
@@ -795,6 +752,9 @@ class AgentDashboardViewModel extends BaseViewModel {
                 activeCallMap['id'] ?? activeCallMap['call_id'];
             final status =
                 activeCallMap['status']?.toString().toLowerCase() ?? '';
+            final isSameCall = callData.callId > 0 &&
+                activeCallId != null &&
+                activeCallId.toString() == callData.callId.toString();
             final isCancelled =
                 status == 'cancelled' ||
                 status == 'cancel' ||
@@ -805,9 +765,7 @@ class AgentDashboardViewModel extends BaseViewModel {
                 status == 'missed' ||
                 status == 'declined';
 
-            if (isCancelled ||
-                (activeCallId != null &&
-                    activeCallId.toString() != callData.callId.toString())) {
+            if (isSameCall && isCancelled) {
               debugPrint(
                 '📞 [AgentDashboard] Call #${callData.callId} is no longer active on server ($status). Dismissing incoming call.',
               );
@@ -816,7 +774,7 @@ class AgentDashboardViewModel extends BaseViewModel {
               dismissIncomingCall(reason: 'Caller cancelled or call ended');
               return;
             }
-          } else if (elapsedMs >= 2000) {
+          } else if (elapsedMs >= 3000) {
             final recent = dataJson['recent_sessions'] ?? dataJson['recentSessions'] ?? dataJson['sessions'];
             if (recent is List && recent.isNotEmpty) {
               for (final s in recent) {
@@ -1158,13 +1116,17 @@ class AgentDashboardViewModel extends BaseViewModel {
   }
 
   String _formatDutySeconds(int seconds) {
-    if (seconds <= 0) return '0m';
+    if (seconds <= 0) return '0s';
     final hours = seconds ~/ 3600;
     final minutes = (seconds % 3600) ~/ 60;
+    final remSeconds = seconds % 60;
     if (hours > 0) {
       return '${hours}h ${minutes}m';
     }
-    return '${minutes}m';
+    if (minutes > 0) {
+      return remSeconds > 0 ? '${minutes}m ${remSeconds}s' : '${minutes}m';
+    }
+    return '${remSeconds}s';
   }
 
   /// Loads full dashboard stats, duty status, calls, and earnings from agent/dashboard/

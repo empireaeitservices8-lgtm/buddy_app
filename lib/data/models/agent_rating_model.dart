@@ -28,8 +28,16 @@ class AgentRatingData {
       });
     }
 
-    // Parse recent reviews list
-    final rawReviews = json['recent_reviews'];
+    // Parse recent reviews list (support recent_reviews, reviews, items)
+    final source = json['data'] is Map<String, dynamic>
+        ? json['data'] as Map<String, dynamic>
+        : json;
+    final rawReviews =
+        json['recent_reviews'] ??
+        json['reviews'] ??
+        source['recent_reviews'] ??
+        source['reviews'] ??
+        source['items'];
     List<AgentReviewItem> reviews = [];
     if (rawReviews is List) {
       for (final item in rawReviews) {
@@ -85,6 +93,7 @@ class AgentReviewItem {
   final int callId;
   final int rating;
   final String feedback;
+  final List<String> tags;
   final String callerName;
   final String createdAt;
 
@@ -93,13 +102,30 @@ class AgentReviewItem {
     required this.callId,
     required this.rating,
     required this.feedback,
+    this.tags = const [],
     required this.callerName,
     required this.createdAt,
   });
 
   factory AgentReviewItem.fromJson(Map<String, dynamic> json) {
+    final rawFeedback = json['feedback']?.toString().trim() ?? '';
+    final rawComment = json['comment']?.toString().trim() ?? '';
+    final effectiveFeedback =
+        rawFeedback.isNotEmpty ? rawFeedback : rawComment;
+
+    final List<String> parsedTags = [];
+    final rawTags = json['tags'];
+    if (rawTags is List) {
+      for (final t in rawTags) {
+        final s = t?.toString().trim() ?? '';
+        if (s.isNotEmpty) parsedTags.add(s);
+      }
+    }
+
     return AgentReviewItem(
-      id: json['id'] is int ? json['id'] as int : int.tryParse(json['id']?.toString() ?? '') ?? 0,
+      id: json['id'] is int
+          ? json['id'] as int
+          : int.tryParse(json['id']?.toString() ?? '') ?? 0,
       callId: json['call_id'] is int
           ? json['call_id'] as int
           : int.tryParse(json['call_id']?.toString() ?? '') ?? 0,
@@ -107,7 +133,8 @@ class AgentReviewItem {
           ? json['rating'] as int
           : (int.tryParse(json['rating']?.toString() ?? '') ??
               (json['rating'] is num ? (json['rating'] as num).toInt() : 5)),
-      feedback: json['feedback']?.toString() ?? '',
+      feedback: effectiveFeedback,
+      tags: parsedTags,
       callerName: json['caller_name']?.toString() ??
           json['caller']?.toString() ??
           json['user_name']?.toString() ??
@@ -122,6 +149,7 @@ class AgentReviewItem {
       'call_id': callId,
       'rating': rating,
       'feedback': feedback,
+      'tags': tags,
       'caller_name': callerName,
       'created_at': createdAt,
     };

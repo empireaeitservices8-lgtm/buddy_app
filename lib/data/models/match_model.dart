@@ -217,9 +217,17 @@ class MatchProfile {
       return false;
     }
     final n = name.trim().toLowerCase();
-    return n.endsWith('a') ||
-        n.endsWith('i') ||
-        n.endsWith('e') ||
+    final firstName = n.split(RegExp(r'\s+')).first;
+    const commonMaleYNames = {
+      'ajay', 'vijay', 'sanjay', 'vinay', 'uday', 'abhay', 'akshay', 'pranay',
+      'sunny', 'tony', 'bobby', 'harry', 'henry', 'roy', 'joy', 'benny',
+      'joby', 'toby', 'jiby', 'siby', 'shoby', 'binoy', 'vicky', 'ricky',
+      'rocky', 'lucky', 'monty', 'bunty', 'sonny',
+    };
+    return firstName.endsWith('a') ||
+        firstName.endsWith('i') ||
+        firstName.endsWith('e') ||
+        (firstName.endsWith('y') && !commonMaleYNames.contains(firstName)) ||
         n.contains('girl') ||
         (id.hashCode.abs() % 2 == 0);
   }
@@ -486,6 +494,7 @@ class CallLogItem {
   final String timeAgo;
   final String callType; // "Incoming", "Outgoing", "Missed"
   final String duration;
+  final int coinsDeducted;
   final String status;
   final Color avatarColor;
   final MatchProfile? matchProfile;
@@ -498,6 +507,7 @@ class CallLogItem {
     required this.timeAgo,
     required this.callType,
     required this.duration,
+    this.coinsDeducted = 0,
     this.status = '',
     this.avatarColor = const Color(0xFFAEC4FE),
     this.matchProfile,
@@ -554,6 +564,13 @@ class CallLogItem {
               : (json['duration'] is int ? json['duration'] as int : 0),
         );
 
+    final rawCoins = json['coins_deducted'];
+    final coinsDeducted = rawCoins is int
+        ? rawCoins
+        : (rawCoins is num
+            ? rawCoins.toInt()
+            : int.tryParse(rawCoins?.toString() ?? '') ?? 0);
+
     final isIncoming = json['is_incoming'] == true;
     final status = json['status']?.toString().toUpperCase();
     final callType = status == 'MISSED'
@@ -585,6 +602,7 @@ class CallLogItem {
       timeAgo: timeAgo,
       callType: callType,
       duration: durationFormatted,
+      coinsDeducted: coinsDeducted,
       status: status ?? '',
       avatarColor: avatarColors[colorIndex],
       matchProfile: MatchProfile(

@@ -46,10 +46,6 @@ class _LiveCallBottomSheetState extends State<LiveCallBottomSheet>
   @override
   void dispose() {
     _rippleController.dispose();
-    if (widget.viewModel.activeCallMatch != null &&
-        !widget.viewModel.isCallAttended) {
-      widget.viewModel.endCall();
-    }
     super.dispose();
   }
 
@@ -769,10 +765,13 @@ class _LiveCallBottomSheetState extends State<LiveCallBottomSheet>
                                           children: [
                                             GestureDetector(
                                               onTap: () {
+                                                _hasPopped = true;
                                                 widget.viewModel.endCall();
-                                                Navigator.of(
+                                                if (Navigator.of(
                                                   context,
-                                                ).maybePop();
+                                                ).canPop()) {
+                                                  Navigator.of(context).pop();
+                                                }
                                               },
                                               child: Container(
                                                 width: 72,
