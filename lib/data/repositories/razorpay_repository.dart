@@ -83,11 +83,10 @@ class RazorpayRepository {
         message: 'Unexpected response while verifying payment.',
       );
     } on ApiException catch (e) {
-      debugPrint('⚠️ [RazorpayRepository] verifyPayment ApiException: ${e.message}');
-      return RazorpayVerifyResult(
-        status: false,
-        message: e.message,
+      debugPrint(
+        '⚠️ [RazorpayRepository] verifyPayment ApiException: ${e.message}',
       );
+      return RazorpayVerifyResult(status: false, message: e.message);
     } catch (e) {
       debugPrint('⚠️ [RazorpayRepository] verifyPayment error: $e');
       return RazorpayVerifyResult(

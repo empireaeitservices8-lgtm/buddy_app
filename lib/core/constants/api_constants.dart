@@ -67,7 +67,8 @@ class ApiConstants {
   static const String agentPayouts = 'agent/payouts/';
 
   /// Helper to construct agent payouts URL with agent_id query parameter
-  static String agentPayoutsUrl(dynamic agentId) => 'agent/payouts/?agent_id=$agentId';
+  static String agentPayoutsUrl(dynamic agentId) =>
+      'agent/payouts/?agent_id=$agentId';
 
   /// Helper to construct full URL for an endpoint
   static String fullUrl(String endpoint) {

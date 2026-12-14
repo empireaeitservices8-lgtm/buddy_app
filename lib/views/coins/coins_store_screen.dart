@@ -3,6 +3,7 @@
 import 'package:flutter/material.dart';
 import '../../core/constants/app_colors.dart';
 import '../../core/network/api_exceptions.dart';
+import '../../core/network/api_service.dart';
 import '../../core/services/razorpay_service.dart';
 import '../../data/models/razorpay_payment_model.dart';
 import '../../data/repositories/razorpay_repository.dart';
@@ -11,28 +12,104 @@ import '../widgets/neo_background.dart';
 import '../widgets/toast_utils.dart';
 
 class CoinBundle {
+  final int? id;
+  final String? title;
   final int coins;
   final int priceRupees;
   final bool isPopular;
   final String? badgeText;
+  final String? subtitle;
   final Color cardColor;
   final Color buttonColor;
   final Color buttonTextColor;
 
   const CoinBundle({
+    this.id,
+    this.title,
     required this.coins,
     required this.priceRupees,
     this.isPopular = false,
     this.badgeText,
+    this.subtitle,
     required this.cardColor,
     this.buttonColor = Colors.white,
     this.buttonTextColor = AppColors.textBlack,
   });
 
+  static const List<Color> _cardPalette = [
+    Color(0xFFFFF7CE), // Pastel yellow
+    Color(0xFFBAE6FD), // Light blue
+    Color(0xFFFFD1DC), // Pink
+    Color(0xFFD8F3DC), // Soft mint
+  ];
+
+  static int _parseInt(dynamic value) {
+    if (value is int) return value;
+    if (value is num) return value.toInt();
+    if (value != null) return int.tryParse(value.toString()) ?? 0;
+    return 0;
+  }
+
+  factory CoinBundle.fromApiJson(Map<String, dynamic> json, {int index = 0}) {
+    final badge = json['badge']?.toString().trim() ?? '';
+    final subtitle = json['subtitle']?.toString().trim() ?? '';
+    final title = json['title']?.toString().trim() ?? '';
+
+    return CoinBundle(
+      id: _parseInt(json['id']),
+      title: title.isNotEmpty ? title : null,
+      coins: _parseInt(json['coins']),
+      priceRupees: _parseInt(json['price']),
+      isPopular: badge.isNotEmpty,
+      badgeText: badge.isNotEmpty ? badge : null,
+      subtitle: subtitle.isNotEmpty ? subtitle : null,
+      cardColor: _cardPalette[index % _cardPalette.length],
+    );
+  }
+
   String get formattedCoins {
     return coins.toString().replaceAllMapped(
       RegExp(r'(\d{1,3})(?=(\d{3})+(?!\d))'),
       (Match m) => '${m[1]},',
+    );
+  }
+
+  String get displayTitle => (title != null && title!.trim().isNotEmpty)
+      ? title!.trim()
+      : '$formattedCoins Coins';
+}
+
+class CoinBundlesApiData {
+  final int walletBalance;
+  final List<CoinBundle> bundles;
+
+  const CoinBundlesApiData({
+    required this.walletBalance,
+    required this.bundles,
+  });
+
+  factory CoinBundlesApiData.fromJson(Map<String, dynamic> json) {
+    final data = (json['data'] is Map<String, dynamic>)
+        ? json['data'] as Map<String, dynamic>
+        : json;
+    final rawBundles = data['bundles'] ?? json['bundles'];
+    final parsedBundles = <CoinBundle>[];
+    if (rawBundles is List) {
+      for (int i = 0; i < rawBundles.length; i++) {
+        final entry = rawBundles[i];
+        if (entry is Map) {
+          parsedBundles.add(
+            CoinBundle.fromApiJson(Map<String, dynamic>.from(entry), index: i),
+          );
+        }
+      }
+    }
+
+    return CoinBundlesApiData(
+      walletBalance: CoinBundle._parseInt(
+        data['wallet_balance'] ?? json['wallet_balance'],
+      ),
+      bundles: parsedBundles,
     );
   }
 }
@@ -54,19 +131,87 @@ class CoinsStoreScreen extends StatefulWidget {
 class _CoinsStoreScreenState extends State<CoinsStoreScreen> {
   late final RazorpayService _razorpayService;
   final RazorpayRepository _razorpayRepository = RazorpayRepository();
+  final ApiService _apiService = ApiService();
   bool _isProcessingPayment = false;
   bool _showLoader = false;
   String _loaderMessage = 'Creating payment order...';
   List<RazorpayPaymentRecord> _paymentHistory = const [];
   bool _isLoadingPaymentHistory = false;
+  List<CoinBundle> _bundles = const [];
+  int? _apiWalletBalance;
+  bool _isLoadingBundles = false;
+  String? _bundlesError;
 
   @override
   void initState() {
     super.initState();
     _razorpayService = RazorpayService();
+    _fetchBundles();
     widget.viewModel.fetchCoinsBalance(silent: true);
     widget.viewModel.fetchCoinHistory(silent: true);
     _fetchPaymentHistory();
+  }
+
+  Future<void> _fetchBundles({bool silent = false}) async {
+    if (_isLoadingBundles) return;
+    if (!silent) {
+      setState(() {
+        _isLoadingBundles = true;
+        _bundlesError = null;
+      });
+    } else {
+      _isLoadingBundles = true;
+    }
+
+    try {
+      final response = await _apiService.get(
+        'coins/bundles/',
+        requiresAuth: true,
+      );
+      final raw = response.rawData;
+      if (raw is! Map<String, dynamic>) {
+        throw const UnexpectedException(
+          message: 'Unexpected response format while loading coin bundles.',
+        );
+      }
+      if (raw['status'] == false) {
+        throw UnexpectedException(
+          message: raw['message']?.toString() ?? 'Failed to load coin bundles.',
+        );
+      }
+
+      final parsed = CoinBundlesApiData.fromJson(raw);
+      if (!mounted) return;
+      setState(() {
+        _bundles = parsed.bundles;
+        _apiWalletBalance = parsed.walletBalance;
+        _bundlesError = null;
+      });
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      if (_bundles.isEmpty) {
+        setState(() => _bundlesError = e.message);
+      }
+    } catch (_) {
+      if (!mounted) return;
+      if (_bundles.isEmpty) {
+        setState(() => _bundlesError = 'Unable to load coin bundles.');
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _isLoadingBundles = false);
+      } else {
+        _isLoadingBundles = false;
+      }
+    }
+  }
+
+  Future<void> _refreshStore() async {
+    await Future.wait([
+      _fetchBundles(silent: _bundles.isNotEmpty),
+      widget.viewModel.fetchCoinsBalance(silent: true, force: true),
+      widget.viewModel.fetchCoinHistory(silent: true),
+    ]);
   }
 
   Future<void> _fetchPaymentHistory() async {
@@ -92,34 +237,6 @@ class _CoinsStoreScreenState extends State<CoinsStoreScreen> {
     _razorpayService.dispose();
     super.dispose();
   }
-
-  final List<CoinBundle> _bundles = const [
-    CoinBundle(
-      coins: 1500,
-      priceRupees: 99,
-      cardColor: Color(0xFFFFF7CE), // Pastel yellow
-      buttonColor: Colors.white,
-      buttonTextColor: AppColors.textBlack,
-    ),
-    CoinBundle(
-      coins: 9000,
-      priceRupees: 580,
-      isPopular: true,
-      badgeText: 'POPULAR',
-      cardColor: Color(0xFFBAE6FD), // Light blue
-      buttonColor: Colors.white,
-      buttonTextColor: AppColors.textBlack,
-    ),
-    CoinBundle(
-      coins: 16000,
-      priceRupees: 999,
-      isPopular: true,
-      badgeText: 'BEST VALUE',
-      cardColor: Color(0xFFFFD1DC), // Pink
-      buttonColor: Colors.white,
-      buttonTextColor: AppColors.textBlack,
-    ),
-  ];
 
   Future<void> _onSelectBundle(CoinBundle bundle) async {
     if (_isProcessingPayment) return;
@@ -169,8 +286,8 @@ class _CoinsStoreScreenState extends State<CoinsStoreScreen> {
             final verifyResult = await _razorpayRepository.verifyPayment(
               razorpayOrderId:
                   (response.orderId != null && response.orderId!.isNotEmpty)
-                      ? response.orderId!
-                      : order.razorpayOrderId,
+                  ? response.orderId!
+                  : order.razorpayOrderId,
               razorpayPaymentId: response.paymentId ?? '',
               razorpaySignature: response.signature ?? '',
             );
@@ -178,10 +295,10 @@ class _CoinsStoreScreenState extends State<CoinsStoreScreen> {
             if (!mounted) return;
 
             if (verifyResult.status) {
-              await widget.viewModel.fetchCoinsBalance(
-                silent: true,
-                force: true,
-              );
+              await Future.wait([
+                widget.viewModel.fetchCoinsBalance(silent: true, force: true),
+                _fetchBundles(silent: true),
+              ]);
               widget.viewModel.fetchCoinHistory(silent: true);
               _fetchPaymentHistory();
               if (!mounted) return;
@@ -212,10 +329,10 @@ class _CoinsStoreScreenState extends State<CoinsStoreScreen> {
           final isCancelled = RazorpayService.isCancelledFailure(response);
           final reason =
               (response.message != null && response.message!.isNotEmpty)
-                  ? response.message!
-                  : (isCancelled
-                      ? 'Payment modal dismissed by user.'
-                      : 'Payment failed');
+              ? response.message!
+              : (isCancelled
+                    ? 'Payment modal dismissed by user.'
+                    : 'Payment failed');
 
           await _razorpayRepository.reportPaymentFailure(
             razorpayOrderId: order.razorpayOrderId,
@@ -345,7 +462,7 @@ class _CoinsStoreScreenState extends State<CoinsStoreScreen> {
                           ],
                         ),
                         child: Text(
-                          'Balance: ${widget.viewModel.walletCoins} 🪙',
+                          'Balance: ${_apiWalletBalance ?? widget.viewModel.walletCoins} 🪙',
                           style: const TextStyle(
                             fontSize: 12,
                             fontWeight: FontWeight.w900,
@@ -554,8 +671,8 @@ class _CoinsStoreScreenState extends State<CoinsStoreScreen> {
                             final statusColor = p.isSuccess
                                 ? const Color(0xFF1B8A3E)
                                 : p.isPending
-                                    ? const Color(0xFFB45309)
-                                    : const Color(0xFFD63031);
+                                ? const Color(0xFFB45309)
+                                : const Color(0xFFD63031);
                             return Container(
                               padding: const EdgeInsets.symmetric(
                                 horizontal: 16,
@@ -677,8 +794,8 @@ class _CoinsStoreScreenState extends State<CoinsStoreScreen> {
                           final title = item.description.isNotEmpty
                               ? item.description
                               : (item.isCredit
-                                  ? 'Recharge Pack'
-                                  : 'Call Spent');
+                                    ? 'Recharge Pack'
+                                    : 'Call Spent');
                           return Container(
                             padding: const EdgeInsets.symmetric(
                               horizontal: 16,
@@ -794,371 +911,376 @@ class _CoinsStoreScreenState extends State<CoinsStoreScreen> {
       child: ListenableBuilder(
         listenable: widget.viewModel,
         builder: (context, _) {
-          final balance = widget.viewModel.walletCoins;
-          final displayBalance = balance > 0 ? balance : 300;
+          final displayBalance =
+              _apiWalletBalance ?? widget.viewModel.walletCoins;
 
-          return SingleChildScrollView(
-            physics: const BouncingScrollPhysics(),
-            padding: EdgeInsets.only(
-              left: 20,
-              right: 20,
-              top: 10,
-              bottom: widget.isTab ? 130 : 32,
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                // 1. Top Header: [GabbyTalk Logo / Back] & [300 Coins Badge] & [History]
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    // Left Brand / Back Button
-                    if (!widget.isTab)
-                      GestureDetector(
-                        onTap: () => Navigator.pop(context),
-                        child: Container(
-                          width: 44,
-                          height: 44,
-                          decoration: BoxDecoration(
-                            color: AppColors.cardWhite,
-                            shape: BoxShape.circle,
-                            border: Border.all(
-                              color: AppColors.strokeBlack,
-                              width: 2.6,
-                            ),
-                            boxShadow: const [
-                              BoxShadow(
-                                color: AppColors.strokeBlack,
-                                offset: Offset(3, 3),
-                                blurRadius: 0,
-                              ),
-                            ],
-                          ),
-                          child: const Icon(
-                            Icons.arrow_back_rounded,
-                            color: AppColors.strokeBlack,
-                            size: 22,
-                          ),
-                        ),
-                      )
-                    else
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 14,
-                          vertical: 8,
-                        ),
-                        decoration: BoxDecoration(
-                          color: const Color(0xFFFFF7CE),
-                          borderRadius: BorderRadius.circular(16),
-                          border: Border.all(
-                            color: AppColors.strokeBlack,
-                            width: 2.6,
-                          ),
-                          boxShadow: const [
-                            BoxShadow(
-                              color: AppColors.strokeBlack,
-                              offset: Offset(3, 3),
-                              blurRadius: 0,
-                            ),
-                          ],
-                        ),
-                        child: const Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Text('🪙', style: TextStyle(fontSize: 15)),
-                            SizedBox(width: 6),
-                            Text(
-                              'Coins Store',
-                              style: TextStyle(
-                                fontSize: 15,
-                                fontWeight: FontWeight.w900,
-                                letterSpacing: -0.3,
-                                color: AppColors.textBlack,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-
-                    // Right Group: [Coins Badge] & [History Button]
-                    Row(
-                      children: [
-                        // 300 Coins Badge (Pill with 3px black border & hard shadow)
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 12,
-                            vertical: 7,
-                          ),
-                          decoration: BoxDecoration(
-                            color: const Color(0xFFC5EBAA), // Pastel mint
-                            borderRadius: BorderRadius.circular(18),
-                            border: Border.all(
-                              color: AppColors.strokeBlack,
-                              width: 2.6,
-                            ),
-                            boxShadow: const [
-                              BoxShadow(
-                                color: AppColors.strokeBlack,
-                                offset: Offset(3, 3),
-                                blurRadius: 0,
-                              ),
-                            ],
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              const Text('🪙', style: TextStyle(fontSize: 14)),
-                              const SizedBox(width: 5),
-                              Text(
-                                '$displayBalance coins',
-                                style: const TextStyle(
-                                  fontSize: 13,
-                                  fontWeight: FontWeight.w900,
-                                  color: AppColors.textBlack,
-                                  letterSpacing: 0.2,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-
-                        // History 📜 Button
+          return RefreshIndicator(
+            color: AppColors.strokeBlack,
+            onRefresh: _refreshStore,
+            child: SingleChildScrollView(
+              physics: const AlwaysScrollableScrollPhysics(
+                parent: BouncingScrollPhysics(),
+              ),
+              padding: EdgeInsets.only(
+                left: 20,
+                right: 20,
+                top: 10,
+                bottom: widget.isTab ? 130 : 32,
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  // 1. Top Header: [GabbyTalk Logo / Back] & [300 Coins Badge] & [History]
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      // Left Brand / Back Button
+                      if (!widget.isTab)
                         GestureDetector(
-                          onTap: _showHistoryBottomSheet,
+                          onTap: () => Navigator.pop(context),
                           child: Container(
-                            width: 40,
-                            height: 40,
+                            width: 44,
+                            height: 44,
                             decoration: BoxDecoration(
-                              color: const Color(0xFFFFF7CE),
+                              color: AppColors.cardWhite,
                               shape: BoxShape.circle,
                               border: Border.all(
                                 color: AppColors.strokeBlack,
-                                width: 2.4,
+                                width: 2.6,
                               ),
                               boxShadow: const [
                                 BoxShadow(
                                   color: AppColors.strokeBlack,
-                                  offset: Offset(2.5, 2.5),
+                                  offset: Offset(3, 3),
                                   blurRadius: 0,
                                 ),
                               ],
                             ),
-                            child: const Center(
-                              child: Text('📜', style: TextStyle(fontSize: 16)),
+                            child: const Icon(
+                              Icons.arrow_back_rounded,
+                              color: AppColors.strokeBlack,
+                              size: 22,
                             ),
                           ),
+                        )
+                      else
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 14,
+                            vertical: 8,
+                          ),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFFFFF7CE),
+                            borderRadius: BorderRadius.circular(16),
+                            border: Border.all(
+                              color: AppColors.strokeBlack,
+                              width: 2.6,
+                            ),
+                            boxShadow: const [
+                              BoxShadow(
+                                color: AppColors.strokeBlack,
+                                offset: Offset(3, 3),
+                                blurRadius: 0,
+                              ),
+                            ],
+                          ),
+                          child: const Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text('🪙', style: TextStyle(fontSize: 15)),
+                              SizedBox(width: 6),
+                              Text(
+                                'Coins Store',
+                                style: TextStyle(
+                                  fontSize: 15,
+                                  fontWeight: FontWeight.w900,
+                                  letterSpacing: -0.3,
+                                  color: AppColors.textBlack,
+                                ),
+                              ),
+                            ],
+                          ),
                         ),
-                      ],
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 22),
 
-                // 2. Main Top Card: Vivid Purple-to-Pink Gradient Wallet Card
-                Container(
-                  width: double.infinity,
-                  height: 185,
-                  decoration: BoxDecoration(
-                    gradient: const LinearGradient(
-                      colors: [
-                        Color(0xFF8338EC), // Vivid Purple
-                        Color(0xFFFF006E), // Vivid Pink
-                      ],
-                      begin: Alignment.topLeft,
-                      end: Alignment.bottomRight,
-                    ),
-                    borderRadius: BorderRadius.circular(26),
-                    border: Border.all(
-                      color: AppColors.strokeBlack,
-                      width: 3.0, // 3px black border
-                    ),
-                    boxShadow: const [
-                      BoxShadow(
-                        color: AppColors.strokeBlack,
-                        offset: Offset(4, 4), // Hard offset drop shadow
-                        blurRadius: 0,
+                      // Right Group: [Coins Badge] & [History Button]
+                      Row(
+                        children: [
+                          // 300 Coins Badge (Pill with 3px black border & hard shadow)
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 7,
+                            ),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFFC5EBAA), // Pastel mint
+                              borderRadius: BorderRadius.circular(18),
+                              border: Border.all(
+                                color: AppColors.strokeBlack,
+                                width: 2.6,
+                              ),
+                              boxShadow: const [
+                                BoxShadow(
+                                  color: AppColors.strokeBlack,
+                                  offset: Offset(3, 3),
+                                  blurRadius: 0,
+                                ),
+                              ],
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                const Text(
+                                  '🪙',
+                                  style: TextStyle(fontSize: 14),
+                                ),
+                                const SizedBox(width: 5),
+                                Text(
+                                  '$displayBalance coins',
+                                  style: const TextStyle(
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w900,
+                                    color: AppColors.textBlack,
+                                    letterSpacing: 0.2,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+
+                          // History 📜 Button
+                          GestureDetector(
+                            onTap: _showHistoryBottomSheet,
+                            child: Container(
+                              width: 40,
+                              height: 40,
+                              decoration: BoxDecoration(
+                                color: const Color(0xFFFFF7CE),
+                                shape: BoxShape.circle,
+                                border: Border.all(
+                                  color: AppColors.strokeBlack,
+                                  width: 2.4,
+                                ),
+                                boxShadow: const [
+                                  BoxShadow(
+                                    color: AppColors.strokeBlack,
+                                    offset: Offset(2.5, 2.5),
+                                    blurRadius: 0,
+                                  ),
+                                ],
+                              ),
+                              child: const Center(
+                                child: Text(
+                                  '📜',
+                                  style: TextStyle(fontSize: 16),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
                     ],
                   ),
-                  child: Stack(
-                    children: [
-                      // Translucent Coin Bank Watermark in Background
-                      Positioned(
-                        right: -10,
-                        top: -10,
-                        bottom: -10,
-                        child: Opacity(
-                          opacity: 0.16,
-                          child: Container(
-                            width: 140,
-                            height: 140,
-                            decoration: const BoxDecoration(
-                              color: Colors.white,
-                              shape: BoxShape.circle,
-                            ),
-                            alignment: Alignment.center,
-                            child: const Icon(
-                              Icons.account_balance_rounded,
-                              size: 80,
-                              color: Colors.white,
+                  const SizedBox(height: 22),
+
+                  // 2. Main Top Card: Vivid Purple-to-Pink Gradient Wallet Card
+                  Container(
+                    width: double.infinity,
+                    height: 185,
+                    decoration: BoxDecoration(
+                      gradient: const LinearGradient(
+                        colors: [
+                          Color(0xFF8338EC), // Vivid Purple
+                          Color(0xFFFF006E), // Vivid Pink
+                        ],
+                        begin: Alignment.topLeft,
+                        end: Alignment.bottomRight,
+                      ),
+                      borderRadius: BorderRadius.circular(26),
+                      border: Border.all(
+                        color: AppColors.strokeBlack,
+                        width: 3.0, // 3px black border
+                      ),
+                      boxShadow: const [
+                        BoxShadow(
+                          color: AppColors.strokeBlack,
+                          offset: Offset(4, 4), // Hard offset drop shadow
+                          blurRadius: 0,
+                        ),
+                      ],
+                    ),
+                    child: Stack(
+                      children: [
+                        // Translucent Coin Bank Watermark in Background
+                        Positioned(
+                          right: -10,
+                          top: -10,
+                          bottom: -10,
+                          child: Opacity(
+                            opacity: 0.16,
+                            child: Container(
+                              width: 140,
+                              height: 140,
+                              decoration: const BoxDecoration(
+                                color: Colors.white,
+                                shape: BoxShape.circle,
+                              ),
+                              alignment: Alignment.center,
+                              child: const Icon(
+                                Icons.account_balance_rounded,
+                                size: 80,
+                                color: Colors.white,
+                              ),
                             ),
                           ),
                         ),
-                      ),
 
-                      // Content inside Wallet Card
-                      Padding(
-                        padding: const EdgeInsets.all(22),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                          children: [
-                            // Top Row: Premium Wallet Pill
-                            Row(
-                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                              children: [
-                                Container(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 10,
-                                    vertical: 5,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: Colors.white.withOpacity(0.28),
-                                    borderRadius: BorderRadius.circular(12),
-                                    border: Border.all(
-                                      color: Colors.white.withOpacity(0.4),
-                                      width: 1.5,
+                        // Content inside Wallet Card
+                        Padding(
+                          padding: const EdgeInsets.all(22),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              // Top Row: Premium Wallet Pill
+                              Row(
+                                mainAxisAlignment:
+                                    MainAxisAlignment.spaceBetween,
+                                children: [
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 10,
+                                      vertical: 5,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: Colors.white.withOpacity(0.28),
+                                      borderRadius: BorderRadius.circular(12),
+                                      border: Border.all(
+                                        color: Colors.white.withOpacity(0.4),
+                                        width: 1.5,
+                                      ),
+                                    ),
+                                    child: const Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Icon(
+                                          Icons.account_balance_wallet_rounded,
+                                          color: Colors.white,
+                                          size: 16,
+                                        ),
+                                        SizedBox(width: 6),
+                                        Text(
+                                          'WALLET BALANCE',
+                                          style: TextStyle(
+                                            fontSize: 11,
+                                            fontWeight: FontWeight.w900,
+                                            color: Colors.white,
+                                            letterSpacing: 0.8,
+                                          ),
+                                        ),
+                                      ],
                                     ),
                                   ),
-                                  child: const Row(
-                                    mainAxisSize: MainAxisSize.min,
+                                  const Text(
+                                    '✨',
+                                    style: TextStyle(fontSize: 18),
+                                  ),
+                                ],
+                              ),
+
+                              // Balance Display: '300 Coins'
+                              Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Row(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.baseline,
+                                    textBaseline: TextBaseline.alphabetic,
                                     children: [
-                                      Icon(
-                                        Icons.account_balance_wallet_rounded,
-                                        color: Colors.white,
-                                        size: 16,
-                                      ),
-                                      SizedBox(width: 6),
                                       Text(
-                                        'WALLET BALANCE',
-                                        style: TextStyle(
-                                          fontSize: 11,
+                                        '$displayBalance',
+                                        style: const TextStyle(
+                                          fontSize: 38,
                                           fontWeight: FontWeight.w900,
                                           color: Colors.white,
-                                          letterSpacing: 0.8,
+                                          letterSpacing: -0.5,
+                                        ),
+                                      ),
+                                      const SizedBox(width: 8),
+                                      const Text(
+                                        'Coins',
+                                        style: TextStyle(
+                                          fontSize: 22,
+                                          fontWeight: FontWeight.w800,
+                                          color: Colors.white,
                                         ),
                                       ),
                                     ],
                                   ),
-                                ),
-                                const Text('✨', style: TextStyle(fontSize: 18)),
-                              ],
-                            ),
-
-                            // Balance Display: '300 Coins'
-                            Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Row(
-                                  crossAxisAlignment:
-                                      CrossAxisAlignment.baseline,
-                                  textBaseline: TextBaseline.alphabetic,
-                                  children: [
-                                    Text(
-                                      '$displayBalance',
-                                      style: const TextStyle(
-                                        fontSize: 38,
-                                        fontWeight: FontWeight.w900,
-                                        color: Colors.white,
-                                        letterSpacing: -0.5,
-                                      ),
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    'Ready for instant calls with verified listeners',
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w600,
+                                      color: Colors.white.withOpacity(0.9),
                                     ),
-                                    const SizedBox(width: 8),
-                                    const Text(
-                                      'Coins',
-                                      style: TextStyle(
-                                        fontSize: 22,
-                                        fontWeight: FontWeight.w800,
-                                        color: Colors.white,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                                const SizedBox(height: 2),
-                                Text(
-                                  'Ready for instant calls with verified listeners',
-                                  style: TextStyle(
-                                    fontSize: 12,
-                                    fontWeight: FontWeight.w600,
-                                    color: Colors.white.withOpacity(0.9),
                                   ),
-                                ),
-                              ],
-                            ),
-                          ],
+                                ],
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 26),
+
+                  // 3. Section Title: "SELECT COIN BUNDLE"
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Text(
+                        'SELECT COIN BUNDLE',
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w900,
+                          color: AppColors.textBlack.withOpacity(0.75),
+                          letterSpacing: 1.2,
+                        ),
+                      ),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 3,
+                        ),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFFFF7CE),
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(
+                            color: AppColors.strokeBlack,
+                            width: 1.5,
+                          ),
+                        ),
+                        child: const Text(
+                          'Instant Top-Up ⚡',
+                          style: TextStyle(
+                            fontSize: 10,
+                            fontWeight: FontWeight.w900,
+                            color: AppColors.textBlack,
+                          ),
                         ),
                       ),
                     ],
                   ),
-                ),
-                const SizedBox(height: 26),
+                  const SizedBox(height: 16),
 
-                // 3. Section Title: "SELECT COIN BUNDLE"
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Text(
-                      'SELECT COIN BUNDLE',
-                      style: TextStyle(
-                        fontSize: 13,
-                        fontWeight: FontWeight.w900,
-                        color: AppColors.textBlack.withOpacity(0.75),
-                        letterSpacing: 1.2,
-                      ),
-                    ),
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 8,
-                        vertical: 3,
-                      ),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFFFFF7CE),
-                        borderRadius: BorderRadius.circular(8),
-                        border: Border.all(
-                          color: AppColors.strokeBlack,
-                          width: 1.5,
-                        ),
-                      ),
-                      child: const Text(
-                        'Instant Top-Up ⚡',
-                        style: TextStyle(
-                          fontSize: 10,
-                          fontWeight: FontWeight.w900,
-                          color: AppColors.textBlack,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 16),
+                  // 4. Coin Bundle Cards from API
+                  _buildBundlesSection(),
 
-                // 4. Grid of 3 Coin Bundle Cards (Pastel Yellow, Light Blue, Pink)
-                // Row with 2 cards (Yellow & Blue)
-                Row(
-                  children: [
-                    Expanded(child: _buildBundleCard(_bundles[0])),
-                    const SizedBox(width: 14),
-                    Expanded(child: _buildBundleCard(_bundles[1])),
-                  ],
-                ),
-                const SizedBox(height: 14),
-
-                // 3rd Featured Card (Pink - Best Value)
-                _buildFeaturedBundleCard(_bundles[2]),
-
-                const SizedBox(height: 30),
-              ],
+                  const SizedBox(height: 30),
+                ],
+              ),
             ),
           );
         },
@@ -1181,10 +1303,7 @@ class _CoinsStoreScreenState extends State<CoinsStoreScreen> {
                 decoration: BoxDecoration(
                   color: AppColors.cardWhite,
                   borderRadius: BorderRadius.circular(22),
-                  border: Border.all(
-                    color: AppColors.strokeBlack,
-                    width: 2.8,
-                  ),
+                  border: Border.all(color: AppColors.strokeBlack, width: 2.8),
                   boxShadow: const [
                     BoxShadow(
                       color: AppColors.strokeBlack,
@@ -1230,8 +1349,229 @@ class _CoinsStoreScreenState extends State<CoinsStoreScreen> {
     );
   }
 
+  Widget _buildBundlesSection() {
+    if (_isLoadingBundles && _bundles.isEmpty) {
+      return Container(
+        width: double.infinity,
+        padding: const EdgeInsets.symmetric(vertical: 42),
+        decoration: BoxDecoration(
+          color: AppColors.cardWhite,
+          borderRadius: BorderRadius.circular(24),
+          border: Border.all(color: AppColors.strokeBlack, width: 3.0),
+          boxShadow: const [
+            BoxShadow(
+              color: AppColors.strokeBlack,
+              offset: Offset(4, 4),
+              blurRadius: 0,
+            ),
+          ],
+        ),
+        child: const Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            SizedBox(
+              width: 32,
+              height: 32,
+              child: CircularProgressIndicator(
+                strokeWidth: 3.2,
+                color: AppColors.strokeBlack,
+              ),
+            ),
+            SizedBox(height: 12),
+            Text(
+              'Loading coin bundles...',
+              style: TextStyle(
+                fontSize: 13.5,
+                fontWeight: FontWeight.w800,
+                color: AppColors.textBlack,
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    if (_bundlesError != null && _bundles.isEmpty) {
+      return Container(
+        width: double.infinity,
+        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 28),
+        decoration: BoxDecoration(
+          color: AppColors.cardWhite,
+          borderRadius: BorderRadius.circular(24),
+          border: Border.all(color: AppColors.strokeBlack, width: 3.0),
+          boxShadow: const [
+            BoxShadow(
+              color: AppColors.strokeBlack,
+              offset: Offset(4, 4),
+              blurRadius: 0,
+            ),
+          ],
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Text('🪙', style: TextStyle(fontSize: 32)),
+            const SizedBox(height: 8),
+            Text(
+              _bundlesError!,
+              textAlign: TextAlign.center,
+              style: const TextStyle(
+                fontSize: 13.5,
+                fontWeight: FontWeight.w800,
+                color: AppColors.textBlack,
+              ),
+            ),
+            const SizedBox(height: 14),
+            GestureDetector(
+              onTap: _fetchBundles,
+              child: Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 20,
+                  vertical: 10,
+                ),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFFFF7CE),
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: AppColors.strokeBlack, width: 2.2),
+                  boxShadow: const [
+                    BoxShadow(
+                      color: AppColors.strokeBlack,
+                      offset: Offset(2, 2),
+                      blurRadius: 0,
+                    ),
+                  ],
+                ),
+                child: const Text(
+                  'Retry',
+                  style: TextStyle(
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w900,
+                    color: AppColors.textBlack,
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    if (_bundles.isEmpty) {
+      return Container(
+        width: double.infinity,
+        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 28),
+        decoration: BoxDecoration(
+          color: AppColors.cardWhite,
+          borderRadius: BorderRadius.circular(24),
+          border: Border.all(color: AppColors.strokeBlack, width: 3.0),
+          boxShadow: const [
+            BoxShadow(
+              color: AppColors.strokeBlack,
+              offset: Offset(4, 4),
+              blurRadius: 0,
+            ),
+          ],
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Text('🪙', style: TextStyle(fontSize: 32)),
+            const SizedBox(height: 8),
+            const Text(
+              'No coin bundles available',
+              style: TextStyle(
+                fontSize: 14,
+                fontWeight: FontWeight.w800,
+                color: AppColors.textBlack,
+              ),
+            ),
+            const SizedBox(height: 12),
+            GestureDetector(
+              onTap: _fetchBundles,
+              child: Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 20,
+                  vertical: 10,
+                ),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFFFF7CE),
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: AppColors.strokeBlack, width: 2.2),
+                ),
+                child: const Text(
+                  'Refresh',
+                  style: TextStyle(
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w900,
+                    color: AppColors.textBlack,
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    final List<Widget> rows = [];
+    final List<CoinBundle> pendingCompact = [];
+
+    void flushCompactPair() {
+      if (pendingCompact.length == 2) {
+        final first = pendingCompact[0];
+        final second = pendingCompact[1];
+        rows.add(
+          Row(
+            children: [
+              Expanded(child: _buildBundleCard(first)),
+              const SizedBox(width: 14),
+              Expanded(child: _buildBundleCard(second)),
+            ],
+          ),
+        );
+        rows.add(const SizedBox(height: 14));
+        pendingCompact.clear();
+      }
+    }
+
+    for (final bundle in _bundles) {
+      final hasSubtitle =
+          bundle.subtitle != null && bundle.subtitle!.trim().isNotEmpty;
+      if (hasSubtitle) {
+        if (pendingCompact.length == 1) {
+          rows.add(_buildFeaturedBundleCard(pendingCompact.removeAt(0)));
+          rows.add(const SizedBox(height: 14));
+        }
+        rows.add(_buildFeaturedBundleCard(bundle));
+        rows.add(const SizedBox(height: 14));
+      } else {
+        pendingCompact.add(bundle);
+        flushCompactPair();
+      }
+    }
+
+    if (pendingCompact.length == 1) {
+      rows.add(_buildFeaturedBundleCard(pendingCompact.removeAt(0)));
+      rows.add(const SizedBox(height: 14));
+    }
+
+    if (rows.isNotEmpty) {
+      rows.removeLast();
+    }
+
+    return Column(children: rows);
+  }
+
+  Color _badgeBackgroundColor(String badgeText) {
+    if (badgeText.toUpperCase() == 'BEST VALUE') {
+      return const Color(0xFFE84393); // Hot pink for best value
+    }
+    return const Color(0xFF7047EB); // Purple pill for popular / others
+  }
+
   /// Grid Bundle Card (Pastel Yellow / Light Blue with 3px black outline & hard shadow)
   Widget _buildBundleCard(CoinBundle bundle) {
+    final badge = bundle.badgeText?.trim();
     return GestureDetector(
       onTap: () => _onSelectBundle(bundle),
       child: Stack(
@@ -1262,9 +1602,9 @@ class _CoinsStoreScreenState extends State<CoinsStoreScreen> {
                 // 2D Gold Coin Bank Icon
                 _buildCoinBankIcon(size: 52),
 
-                // Coins Amount
+                // Coins Amount / Title from API
                 Text(
-                  '${bundle.formattedCoins} Coins',
+                  bundle.displayTitle,
                   textAlign: TextAlign.center,
                   style: const TextStyle(
                     fontSize: 15,
@@ -1273,7 +1613,7 @@ class _CoinsStoreScreenState extends State<CoinsStoreScreen> {
                   ),
                 ),
 
-                // Price Pill: '₹ 99' / '₹ 580'
+                // Price Pill: '₹ 1' / '₹ 580'
                 Container(
                   width: double.infinity,
                   height: 42,
@@ -1307,7 +1647,7 @@ class _CoinsStoreScreenState extends State<CoinsStoreScreen> {
           ),
 
           // Pill Badge (e.g. POPULAR)
-          if (bundle.isPopular || bundle.badgeText != null)
+          if (badge != null && badge.isNotEmpty)
             Positioned(
               top: -9,
               right: 12,
@@ -1317,7 +1657,7 @@ class _CoinsStoreScreenState extends State<CoinsStoreScreen> {
                   vertical: 3.5,
                 ),
                 decoration: BoxDecoration(
-                  color: const Color(0xFF7047EB), // Purple pill for popular
+                  color: _badgeBackgroundColor(badge),
                   borderRadius: BorderRadius.circular(12),
                   border: Border.all(color: AppColors.strokeBlack, width: 2.0),
                   boxShadow: const [
@@ -1329,7 +1669,7 @@ class _CoinsStoreScreenState extends State<CoinsStoreScreen> {
                   ],
                 ),
                 child: Text(
-                  bundle.badgeText ?? 'POPULAR',
+                  badge,
                   style: const TextStyle(
                     fontSize: 9.5,
                     fontWeight: FontWeight.w900,
@@ -1344,8 +1684,10 @@ class _CoinsStoreScreenState extends State<CoinsStoreScreen> {
     );
   }
 
-  /// 3rd Featured Bundle Card (Pink - Best Value with 3px black outline & hard shadow)
+  /// Featured Bundle Card (Pink - Best Value with 3px black outline & hard shadow)
   Widget _buildFeaturedBundleCard(CoinBundle bundle) {
+    final badge = bundle.badgeText?.trim();
+    final subtitle = bundle.subtitle?.trim();
     return GestureDetector(
       onTap: () => _onSelectBundle(bundle),
       child: Stack(
@@ -1380,22 +1722,24 @@ class _CoinsStoreScreenState extends State<CoinsStoreScreen> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        '${bundle.formattedCoins} Coins',
+                        bundle.displayTitle,
                         style: const TextStyle(
                           fontSize: 18,
                           fontWeight: FontWeight.w900,
                           color: AppColors.textBlack,
                         ),
                       ),
-                      const SizedBox(height: 2),
-                      Text(
-                        'Maximum savings for continuous calling',
-                        style: TextStyle(
-                          fontSize: 11.5,
-                          fontWeight: FontWeight.w600,
-                          color: AppColors.textBlack.withOpacity(0.7),
+                      if (subtitle != null && subtitle.isNotEmpty) ...[
+                        const SizedBox(height: 2),
+                        Text(
+                          subtitle,
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w600,
+                            color: AppColors.textBlack.withOpacity(0.7),
+                          ),
                         ),
-                      ),
+                      ],
                     ],
                   ),
                 ),
@@ -1436,7 +1780,7 @@ class _CoinsStoreScreenState extends State<CoinsStoreScreen> {
           ),
 
           // Pill Badge (e.g. BEST VALUE)
-          if (bundle.badgeText != null)
+          if (badge != null && badge.isNotEmpty)
             Positioned(
               top: -9,
               right: 14,
@@ -1446,7 +1790,7 @@ class _CoinsStoreScreenState extends State<CoinsStoreScreen> {
                   vertical: 3.5,
                 ),
                 decoration: BoxDecoration(
-                  color: const Color(0xFFE84393), // Hot pink for best value
+                  color: _badgeBackgroundColor(badge),
                   borderRadius: BorderRadius.circular(12),
                   border: Border.all(color: AppColors.strokeBlack, width: 2.0),
                   boxShadow: const [
@@ -1458,7 +1802,7 @@ class _CoinsStoreScreenState extends State<CoinsStoreScreen> {
                   ],
                 ),
                 child: Text(
-                  bundle.badgeText!,
+                  badge,
                   style: const TextStyle(
                     fontSize: 9.5,
                     fontWeight: FontWeight.w900,

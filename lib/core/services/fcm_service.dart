@@ -16,6 +16,35 @@ import 'agora_service.dart';
 final FlutterLocalNotificationsPlugin _localNotifications =
     FlutterLocalNotificationsPlugin();
 
+// iOS: permissions are requested via FirebaseMessaging.requestPermission().
+const DarwinInitializationSettings _darwinInit = DarwinInitializationSettings(
+  requestAlertPermission: false,
+  requestBadgePermission: false,
+  requestSoundPermission: false,
+);
+
+// iOS: show banner + sound even when the app is in the foreground.
+const DarwinNotificationDetails _darwinDetails = DarwinNotificationDetails(
+  presentAlert: true,
+  presentBanner: true,
+  presentList: true,
+  presentSound: true,
+  presentBadge: true,
+);
+
+/// iOS: FCM can only issue a token after APNs has registered the device.
+/// Returns `true` if an APNs token is available (or not on iOS).
+Future<bool> _waitForApnsToken() async {
+  if (kIsWeb || defaultTargetPlatform != TargetPlatform.iOS) return true;
+  for (int i = 0; i < 4; i++) {
+    final apns = await FirebaseMessaging.instance.getAPNSToken();
+    if (apns != null) return true;
+    await Future.delayed(const Duration(milliseconds: 500));
+  }
+  debugPrint('⚠️ [FCM] APNs token not available (simulator / no APNs key?)');
+  return false;
+}
+
 const AndroidNotificationChannel _incomingCallsChannel =
     AndroidNotificationChannel(
       'incoming_calls_channel_v2',
@@ -85,7 +114,9 @@ bool isCallCancellationPayload(
     return false;
   }
 
-  final endWordRegex = RegExp(r'(^|[_\-\s])(end|ended|call_end|call_ended)($|[_\-\s])');
+  final endWordRegex = RegExp(
+    r'(^|[_\-\s])(end|ended|call_end|call_ended)($|[_\-\s])',
+  );
 
   return type.contains('cancel') ||
       type.contains('reject') ||
@@ -241,7 +272,10 @@ Future<void> firebaseMessagingBackgroundHandler(RemoteMessage message) async {
 
       // Initialize local notifications in the background isolate
       const androidInit = AndroidInitializationSettings('@mipmap/ic_launcher');
-      const initSettings = InitializationSettings(android: androidInit);
+      const initSettings = InitializationSettings(
+        android: androidInit,
+        iOS: _darwinInit,
+      );
       await _localNotifications.initialize(initSettings);
 
       // Explicitly create notification channels on Android OS
@@ -297,7 +331,10 @@ Future<void> firebaseMessagingBackgroundHandler(RemoteMessage message) async {
           autoCancel: true,
         );
 
-        const details = NotificationDetails(android: androidDetails);
+        const details = NotificationDetails(
+          android: androidDetails,
+          iOS: _darwinDetails,
+        );
         await _localNotifications.show(
           callId,
           '📞 Incoming Audio Call',
@@ -333,7 +370,10 @@ Future<void> firebaseMessagingBackgroundHandler(RemoteMessage message) async {
           notifId,
           data['title']?.toString() ?? 'Notification',
           data['body']?.toString() ?? '',
-          const NotificationDetails(android: standardDetails),
+          const NotificationDetails(
+            android: standardDetails,
+            iOS: _darwinDetails,
+          ),
           payload: jsonEncode(data),
         );
         debugPrint(
@@ -492,18 +532,24 @@ class FcmService {
       );
 
       // 4. Foreground presentation options
+      // On iOS the app shows its own local notification in onMessage,
+      // so don't let iOS also display the FCM banner (avoids duplicates).
+      final isIOS = !kIsWeb && defaultTargetPlatform == TargetPlatform.iOS;
       await messaging.setForegroundNotificationPresentationOptions(
-        alert: true,
+        alert: !isIOS,
         badge: true,
-        sound: true,
+        sound: !isIOS,
       );
 
-      // 5. Fetch & persist FCM Token
-      final initialToken = await refreshToken();
-      if (initialToken != null && initialToken.isNotEmpty) {
-        _onTokenRefreshController.add(initialToken);
-        unawaited(sendFcmTokenToBackend(initialToken));
-      }
+      // 5. Fetch & persist FCM Token in background so startup UI is never blocked
+      unawaited(
+        refreshToken().then((initialToken) {
+          if (initialToken != null && initialToken.isNotEmpty) {
+            _onTokenRefreshController.add(initialToken);
+            unawaited(sendFcmTokenToBackend(initialToken));
+          }
+        }),
+      );
 
       // 6. Listen for token refresh events
       messaging.onTokenRefresh.listen((newToken) async {
@@ -574,11 +620,14 @@ class FcmService {
         }
 
         // Display heads-up notification in foreground if message has notification payload or title/body
-        final notifTitle = message.notification?.title ?? data['title']?.toString();
-        final notifBody = message.notification?.body ?? data['body']?.toString();
+        final notifTitle =
+            message.notification?.title ?? data['title']?.toString();
+        final notifBody =
+            message.notification?.body ?? data['body']?.toString();
 
         final type = data['type']?.toString().toLowerCase() ?? '';
-        final isCall = type.contains('call') ||
+        final isCall =
+            type.contains('call') ||
             type.contains('incoming') ||
             data['call_id'] != null ||
             data['channel_name'] != null;
@@ -607,7 +656,10 @@ class FcmService {
             notifId,
             notifTitle ?? 'Notification',
             notifBody ?? '',
-            const NotificationDetails(android: standardDetails),
+            const NotificationDetails(
+              android: standardDetails,
+              iOS: _darwinDetails,
+            ),
             payload: jsonEncode(data),
           );
           debugPrint(
@@ -626,7 +678,10 @@ class FcmService {
       });
 
       // 9. Check if app was opened from a terminated state via notification
-      final initialMessage = await messaging.getInitialMessage();
+      final initialMessage = await messaging.getInitialMessage().timeout(
+        const Duration(seconds: 2),
+        onTimeout: () => null,
+      );
       if (initialMessage != null) {
         debugPrint(
           '🚀 [FCM InitialMessage] App launched from terminated state: ${initialMessage.data}',
@@ -637,7 +692,10 @@ class FcmService {
 
       // 10. Initialize Local Notifications Plugin on main isolate
       const androidInit = AndroidInitializationSettings('@mipmap/ic_launcher');
-      const initSettings = InitializationSettings(android: androidInit);
+      const initSettings = InitializationSettings(
+        android: androidInit,
+        iOS: _darwinInit,
+      );
       await _localNotifications.initialize(
         initSettings,
         onDidReceiveNotificationResponse: (response) {
@@ -794,7 +852,10 @@ class FcmService {
             notifId,
             displayTitle,
             displayBody,
-            const NotificationDetails(android: standardDetails),
+            const NotificationDetails(
+              android: standardDetails,
+              iOS: _darwinDetails,
+            ),
             payload: jsonEncode(data),
           );
           debugPrint(
@@ -834,7 +895,10 @@ class FcmService {
           notifId,
           displayTitle,
           displayBody,
-          const NotificationDetails(android: standardDetails),
+          const NotificationDetails(
+            android: standardDetails,
+            iOS: _darwinDetails,
+          ),
           payload: jsonEncode(data),
         );
         debugPrint(
@@ -890,7 +954,10 @@ class FcmService {
         autoCancel: true,
       );
 
-      const details = NotificationDetails(android: androidDetails);
+      const details = NotificationDetails(
+        android: androidDetails,
+        iOS: _darwinDetails,
+      );
       await _localNotifications.show(
         callId,
         '📞 Incoming Audio Call',
@@ -990,6 +1057,7 @@ class FcmService {
         }
       }
 
+      await _waitForApnsToken();
       final newToken = await FirebaseMessaging.instance.getToken();
       if (newToken != null && newToken.isNotEmpty) {
         _cachedToken = newToken;
@@ -1011,6 +1079,12 @@ class FcmService {
   static Future<String?> refreshToken({int retries = 3}) async {
     for (int attempt = 1; attempt <= retries; attempt++) {
       try {
+        final hasApns = await _waitForApnsToken();
+        if (!hasApns) {
+          // On iOS Simulator (or before APNs registers), skip retry delays;
+          // onTokenRefresh will fire once APNs provides a token on a real device.
+          return null;
+        }
         final token = await FirebaseMessaging.instance.getToken();
         if (token != null && token.isNotEmpty) {
           _cachedToken = token;

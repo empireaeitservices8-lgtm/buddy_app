@@ -5,11 +5,7 @@ class RazorpayPrefill {
   final String email;
   final String contact;
 
-  const RazorpayPrefill({
-    this.name = '',
-    this.email = '',
-    this.contact = '',
-  });
+  const RazorpayPrefill({this.name = '', this.email = '', this.contact = ''});
 
   factory RazorpayPrefill.fromJson(Map<String, dynamic> json) {
     return RazorpayPrefill(
